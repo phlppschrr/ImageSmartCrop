@@ -1,0 +1,921 @@
+<?php namespace ProcessWire;
+
+/**
+ * Self-contained CLI runner, metadata cache, and eligibility logic for ImageSmartCrop.
+ *
+ * Kept independent of live ProcessWire runtime instances so all core logic
+ * (eligibility, process execution, metadata caching, coordinate validation,
+ * and variation suffix hashing) can be verified cleanly with automated tests.
+ *
+ * @license MIT
+ */
+class SmartCropRunner {
+
+	/**
+	 * Native Zensally SatCropConfig defaults (verified against imazen/zensally sat_crop.rs).
+	 */
+	public const ZENSALLY_DEFAULTS = array(
+		'cropMode' => 'minimal',
+		'band' => 1,
+		'cutWeight' => 4.0,
+		'thirdsWeight' => 0.25,
+		'horizonWeight' => 0.5,
+		'uncapturedWeight' => 2.0,
+		'areaWeight' => 0.15,
+		'zoomPadding' => 0.5,
+		'minScaleFloor' => 0.3,
+	);
+
+	/**
+	 * Supported image file extensions (lowercase).
+	 */
+	public const SUPPORTED_EXTENSIONS = array('jpg', 'jpeg', 'png', 'webp');
+
+	/**
+	 * Prefix used for smart-crop variation suffixes (e.g. "sc1a2b3c4d").
+	 */
+	public const SUFFIX_PREFIX = 'sc';
+
+	/**
+	 * Maximum bytes accepted on stdout from the CLI binary (4 MiB).
+	 */
+	public const MAX_STDOUT_BYTES = 4194304;
+
+	/**
+	 * Maximum bytes read from stderr (64 KiB).
+	 */
+	public const MAX_STDERR_BYTES = 65536;
+
+	/**
+	 * Per-request cache of probed binary versions keyed by "path|mtime|size".
+	 *
+	 * @var array<string, string|null>
+	 */
+	private static array $versionCache = array();
+
+	/**
+	 * Detect the expected prebuilt binary filename for the current (or given) OS and CPU architecture.
+	 */
+	public static function detectPlatformBinaryName(?string $os = null, ?string $arch = null): ?string {
+		$osName = strtolower(trim($os ?? PHP_OS_FAMILY));
+		$machine = strtolower(trim($arch ?? php_uname('m')));
+
+		$normOs = null;
+		if($osName === 'linux') {
+			$normOs = 'linux';
+		} else if($osName === 'darwin' || $osName === 'macos') {
+			$normOs = 'macos';
+		}
+
+		if($normOs === null) {
+			return null;
+		}
+
+		$normArch = null;
+		if($machine === 'x86_64' || $machine === 'amd64') {
+			$normArch = 'x86_64';
+		} else if($machine === 'aarch64' || $machine === 'arm64') {
+			$normArch = 'aarch64';
+		}
+
+		if($normArch === null) {
+			return null;
+		}
+
+		return "smartcrop-{$normOs}-{$normArch}";
+	}
+
+	/**
+	 * Check whether PHP allows safe process execution via proc_open().
+	 */
+	public static function isProcOpenAvailable(): bool {
+		if(!function_exists('proc_open')) {
+			return false;
+		}
+		$disabled = (string) ini_get('disable_functions');
+		if($disabled === '') {
+			return true;
+		}
+		$list = array_map('trim', explode(',', strtolower($disabled)));
+		return !in_array('proc_open', $list, true);
+	}
+
+	/**
+	 * Resolve and inspect the smartcrop binary path and runtime compatibility.
+	 *
+	 * @return array{
+	 *   path: ?string,
+	 *   source: string,
+	 *   expectedName: ?string,
+	 *   platform: string,
+	 *   procOpenAvailable: bool,
+	 *   available: bool,
+	 *   executable: bool,
+	 *   version: ?string,
+	 *   error: ?string
+	 * }
+	 */
+	public static function inspectBinary(
+		string $moduleBinDir,
+		string $customPath = '',
+		bool $probeVersion = false,
+		?string $cacheBaseDir = null
+	): array {
+		$expectedName = self::detectPlatformBinaryName();
+		$platform = PHP_OS_FAMILY . ' / ' . php_uname('m');
+		$procOpenAvailable = self::isProcOpenAvailable();
+
+		$result = array(
+			'path' => null,
+			'source' => 'none',
+			'expectedName' => $expectedName,
+			'platform' => $platform,
+			'procOpenAvailable' => $procOpenAvailable,
+			'available' => false,
+			'executable' => false,
+			'version' => null,
+			'error' => null,
+		);
+
+		$customPath = trim($customPath);
+		if($customPath !== '') {
+			$result['source'] = 'custom';
+			if(strpos($customPath, "\0") !== false) {
+				$result['error'] = 'Custom binary path contains invalid null byte.';
+				return $result;
+			}
+			$candidate = $customPath;
+		} else {
+			if($expectedName === null) {
+				$result['error'] = "Unsupported platform ($platform). Supported platforms: Linux x86_64/aarch64, macOS aarch64/x86_64.";
+				return $result;
+			}
+			$result['source'] = 'auto';
+			$candidate = rtrim($moduleBinDir, '/\\') . DIRECTORY_SEPARATOR . $expectedName;
+		}
+
+		$resolved = realpath($candidate);
+		if($resolved === false || !is_file($resolved)) {
+			$result['path'] = $candidate;
+			$result['error'] = "Binary not found at: {$candidate}";
+			return $result;
+		}
+
+		$result['path'] = $resolved;
+		if(!is_executable($resolved)) {
+			$result['error'] = "Binary exists but is not executable (run chmod +x): {$resolved}";
+			return $result;
+		}
+
+		$result['executable'] = true;
+
+		if(!$procOpenAvailable) {
+			$result['error'] = 'PHP proc_open() is disabled in this environment.';
+			return $result;
+		}
+
+		if($probeVersion) {
+			$version = self::probeBinaryVersion($resolved, 5, $cacheBaseDir);
+			if($version === null) {
+				$result['error'] = "Binary failed compatibility check (--version): {$resolved}";
+				return $result;
+			}
+			$result['version'] = $version;
+		}
+
+		$result['available'] = true;
+		return $result;
+	}
+
+	/**
+	 * Probe the binary version string via `smartcrop --version`, cached in memory and
+	 * optionally on disk (keyed by realpath + mtime + file size) so valid cached
+	 * image variations require zero binary invocations across HTTP requests.
+	 */
+	public static function probeBinaryVersion(
+		string $binaryPath,
+		int $timeoutSec = 5,
+		?string $cacheBaseDir = null
+	): ?string {
+		$mtime = @filemtime($binaryPath);
+		$size = @filesize($binaryPath);
+		$cacheKey = $binaryPath . '|' . (int) $mtime . '|' . (int) $size;
+
+		if(array_key_exists($cacheKey, self::$versionCache)) {
+			return self::$versionCache[$cacheKey];
+		}
+
+		$diskCacheFile = null;
+		if($cacheBaseDir !== null && $cacheBaseDir !== '') {
+			$diskCacheFile = rtrim($cacheBaseDir, '/\\') . DIRECTORY_SEPARATOR . 'binary-version.json';
+			if(is_file($diskCacheFile)) {
+				$raw = @file_get_contents($diskCacheFile);
+				$stored = is_string($raw) ? json_decode($raw, true) : null;
+				if(is_array($stored)
+					&& isset($stored['key'], $stored['version'])
+					&& $stored['key'] === $cacheKey
+					&& is_string($stored['version'])
+					&& stripos($stored['version'], 'smartcrop') !== false
+				) {
+					self::$versionCache[$cacheKey] = $stored['version'];
+					return $stored['version'];
+				}
+			}
+		}
+
+		$exec = self::runCommand(array($binaryPath, '--version'), $timeoutSec, 4096);
+		if($exec['timedOut'] || $exec['exitCode'] !== 0) {
+			self::$versionCache[$cacheKey] = null;
+			return null;
+		}
+
+		$version = trim($exec['stdout']);
+		if($version === '' || strpos($version, "\n") !== false) {
+			$lines = preg_split('/\r?\n/', $version);
+			$version = trim((string) ($lines[0] ?? ''));
+		}
+
+		if($version === '' || stripos($version, 'smartcrop') === false) {
+			self::$versionCache[$cacheKey] = null;
+			return null;
+		}
+
+		self::$versionCache[$cacheKey] = $version;
+
+		if($diskCacheFile !== null) {
+			$dir = dirname($diskCacheFile);
+			if(is_dir($dir) || @mkdir($dir, 0755, true)) {
+				$tmp = $diskCacheFile . '.tmp.' . getmypid();
+				$payload = json_encode(array('key' => $cacheKey, 'version' => $version));
+				if(is_string($payload) && @file_put_contents($tmp, $payload, LOCK_EX) !== false) {
+					@rename($tmp, $diskCacheFile);
+				} else {
+					@unlink($tmp);
+				}
+			}
+		}
+
+		return $version;
+	}
+
+	/**
+	 * Determine whether a Pageimage::size() call is eligible for automatic smart cropping.
+	 *
+	 * Priority order:
+	 * 1. Respect explicit cropping instructions (cropping=false, center, north, coordinates, cropExtra, rotate, flip).
+	 * 2. Respect native manual ProcessWire focus points ($image->hasFocus).
+	 * 3. Only intervene when both target width and target height are > 0 (never proportional resizes).
+	 */
+	public static function shouldSmartCrop(
+		int $targetWidth,
+		int $targetHeight,
+		string $extension,
+		bool $hasManualFocus,
+		array $callerOptions,
+		array $configImageSizerOptions = array()
+	): bool {
+		// Proportional scaling ($image->width(800), $image->height(600)) or invalid dimensions.
+		if($targetWidth <= 0 || $targetHeight <= 0) {
+			return false;
+		}
+
+		// Supported raster formats only.
+		$ext = strtolower(trim($extension));
+		if(!in_array($ext, self::SUPPORTED_EXTENSIONS, true)) {
+			return false;
+		}
+
+		// Explicit per-call opt-out.
+		if(array_key_exists('smartcrop', $callerOptions) && $callerOptions['smartcrop'] === false) {
+			return false;
+		}
+
+		// Mirror ProcessWire's allowOriginal shortcut (only when it is the sole option).
+		if(!empty($callerOptions['allowOriginal']) && count($callerOptions) === 1) {
+			return false;
+		}
+
+		// Effective merged options (caller overrides $config->imageSizerOptions).
+		$effective = array_merge($configImageSizerOptions, $callerOptions);
+
+		// Respect explicit cropExtra (e.g. $image->crop() or manual crop coordinates).
+		if(!empty($effective['cropExtra'])) {
+			return false;
+		}
+
+		// Skip when explicit rotation or flip is requested (cropExtra runs after rotate/flip in engines).
+		if(!empty($effective['rotate']) && (int) $effective['rotate'] !== 0) {
+			return false;
+		}
+		if(!empty($effective['flip'])) {
+			return false;
+		}
+
+		// Skip when EXIF autoRotation is explicitly disabled (smartcrop applies EXIF orientation).
+		if(array_key_exists('autoRotation', $effective) && $effective['autoRotation'] === false) {
+			return false;
+		}
+
+		// Respect explicit cropping directives: only boolean true (or integer 1) permits auto smart cropping.
+		$cropping = array_key_exists('cropping', $effective) ? $effective['cropping'] : true;
+		if($cropping !== true && $cropping !== 1) {
+			return false;
+		}
+
+		// Respect manual ProcessWire focus points (priority #2).
+		$useFocus = array_key_exists('focus', $effective) ? (bool) $effective['focus'] : true;
+		if($useFocus && $hasManualFocus) {
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Normalize solver configuration values against Zensally defaults and safe bounds.
+	 *
+	 * @param array<string, mixed> $config
+	 * @return array{
+	 *   cropMode: string,
+	 *   band: int,
+	 *   cutWeight: float,
+	 *   thirdsWeight: float,
+	 *   horizonWeight: float,
+	 *   uncapturedWeight: float,
+	 *   areaWeight: float,
+	 *   zoomPadding: float,
+	 *   minScaleFloor: float
+	 * }
+	 */
+	public static function normalizeSolverConfig(array $config): array {
+		$d = self::ZENSALLY_DEFAULTS;
+
+		$mode = isset($config['cropMode']) ? strtolower(trim((string) $config['cropMode'])) : $d['cropMode'];
+		if($mode !== 'minimal' && $mode !== 'maximal') {
+			$mode = $d['cropMode'];
+		}
+
+		$band = isset($config['band']) && is_numeric($config['band'])
+			? max(1, min(64, (int) $config['band']))
+			: $d['band'];
+
+		return array(
+			'cropMode' => $mode,
+			'band' => $band,
+			'cutWeight' => self::clampFloat($config['cutWeight'] ?? null, $d['cutWeight'], 0.0, 1000.0),
+			'thirdsWeight' => self::clampFloat($config['thirdsWeight'] ?? null, $d['thirdsWeight'], 0.0, 1000.0),
+			'horizonWeight' => self::clampFloat($config['horizonWeight'] ?? null, $d['horizonWeight'], 0.0, 1000.0),
+			'uncapturedWeight' => self::clampFloat($config['uncapturedWeight'] ?? null, $d['uncapturedWeight'], 0.0, 1000.0),
+			'areaWeight' => self::clampFloat($config['areaWeight'] ?? null, $d['areaWeight'], 0.0, 1000.0),
+			'zoomPadding' => self::clampFloat($config['zoomPadding'] ?? null, $d['zoomPadding'], 0.0, 10.0),
+			'minScaleFloor' => self::clampFloat($config['minScaleFloor'] ?? null, $d['minScaleFloor'], 0.01, 1.0),
+		);
+	}
+
+	private static function clampFloat($value, float $default, float $min, float $max): float {
+		if($value === null || $value === '' || !is_numeric($value)) {
+			return $default;
+		}
+		$f = (float) $value;
+		if(!is_finite($f)) {
+			return $default;
+		}
+		if($f < $min) return $min;
+		if($f > $max) return $max;
+		return $f;
+	}
+
+	/**
+	 * Build a deterministic, compact ProcessWire variation suffix (e.g. "sc3f91a0b2")
+	 * capturing the active crop mode, effective solver parameters, and binary version.
+	 */
+	public static function computeVariationSuffix(array $solverConfig, string $binaryVersion): string {
+		$cfg = self::normalizeSolverConfig($solverConfig);
+
+		$parts = array(
+			'v=' . trim($binaryVersion),
+			'mode=' . $cfg['cropMode'],
+			'band=' . $cfg['band'],
+			'cut=' . self::formatFloat($cfg['cutWeight']),
+			'thirds=' . self::formatFloat($cfg['thirdsWeight']),
+			'horizon=' . self::formatFloat($cfg['horizonWeight']),
+		);
+
+		// Maximal-only parameters affect crop output only in Maximal mode.
+		if($cfg['cropMode'] === 'maximal') {
+			$parts[] = 'uncap=' . self::formatFloat($cfg['uncapturedWeight']);
+			$parts[] = 'area=' . self::formatFloat($cfg['areaWeight']);
+			$parts[] = 'pad=' . self::formatFloat($cfg['zoomPadding']);
+			$parts[] = 'floor=' . self::formatFloat($cfg['minScaleFloor']);
+		}
+
+		$hash = substr(hash('sha256', implode('|', $parts)), 0, 8);
+		return self::SUFFIX_PREFIX . $hash;
+	}
+
+	/**
+	 * Check whether a variation suffix token belongs to ImageSmartCrop.
+	 */
+	public static function isSmartCropSuffix(string $suffix): bool {
+		return (bool) preg_match('/^' . self::SUFFIX_PREFIX . '[0-9a-f]{8}$/', $suffix);
+	}
+
+	/**
+	 * Build the argument array for `smartcrop crop ...` (zero shell interpolation).
+	 * Only explicitly non-default solver overrides are passed on top of Zensally defaults.
+	 *
+	 * @return string[]
+	 */
+	public static function buildCropArgs(
+		string $binaryPath,
+		string $metadataPath,
+		int $origWidth,
+		int $origHeight,
+		int $targetWidth,
+		int $targetHeight,
+		array $solverConfig
+	): array {
+		$cfg = self::normalizeSolverConfig($solverConfig);
+		$d = self::ZENSALLY_DEFAULTS;
+
+		$args = array(
+			$binaryPath,
+			'crop',
+			$metadataPath,
+			'--width', (string) $origWidth,
+			'--height', (string) $origHeight,
+			'--ratio', "{$targetWidth}:{$targetHeight}",
+			'--mode', $cfg['cropMode'],
+		);
+
+		if($cfg['band'] !== $d['band']) {
+			$args[] = '--band';
+			$args[] = (string) $cfg['band'];
+		}
+		if(abs($cfg['cutWeight'] - $d['cutWeight']) > 1e-6) {
+			$args[] = '--cut-weight';
+			$args[] = self::formatFloat($cfg['cutWeight']);
+		}
+		if(abs($cfg['thirdsWeight'] - $d['thirdsWeight']) > 1e-6) {
+			$args[] = '--thirds-weight';
+			$args[] = self::formatFloat($cfg['thirdsWeight']);
+		}
+		if(abs($cfg['horizonWeight'] - $d['horizonWeight']) > 1e-6) {
+			$args[] = '--horizon-weight';
+			$args[] = self::formatFloat($cfg['horizonWeight']);
+		}
+
+		if($cfg['cropMode'] === 'maximal') {
+			if(abs($cfg['uncapturedWeight'] - $d['uncapturedWeight']) > 1e-6) {
+				$args[] = '--uncaptured-weight';
+				$args[] = self::formatFloat($cfg['uncapturedWeight']);
+			}
+			if(abs($cfg['areaWeight'] - $d['areaWeight']) > 1e-6) {
+				$args[] = '--area-weight';
+				$args[] = self::formatFloat($cfg['areaWeight']);
+			}
+			if(abs($cfg['zoomPadding'] - $d['zoomPadding']) > 1e-6) {
+				$args[] = '--zoom-padding';
+				$args[] = self::formatFloat($cfg['zoomPadding']);
+			}
+			if(abs($cfg['minScaleFloor'] - $d['minScaleFloor']) > 1e-6) {
+				$args[] = '--min-scale-floor';
+				$args[] = self::formatFloat($cfg['minScaleFloor']);
+			}
+		}
+
+		return $args;
+	}
+
+	private static function formatFloat(float $value): string {
+		$s = sprintf('%.6F', $value);
+		$s = rtrim($s, '0');
+		$s = rtrim($s, '.');
+		return $s === '' || $s === '-0' ? '0' : $s;
+	}
+
+	/**
+	 * Execute a process safely using proc_open() with an argument array (no shell).
+	 *
+	 * @param string[] $args
+	 * @return array{exitCode: int, stdout: string, stderr: string, timedOut: bool, error: ?string}
+	 */
+	public static function runCommand(
+		array $args,
+		int $timeoutSec = 20,
+		int $maxStdoutBytes = self::MAX_STDOUT_BYTES
+	): array {
+		$result = array(
+			'exitCode' => -1,
+			'stdout' => '',
+			'stderr' => '',
+			'timedOut' => false,
+			'error' => null,
+		);
+
+		if(!self::isProcOpenAvailable()) {
+			$result['error'] = 'proc_open() is unavailable.';
+			return $result;
+		}
+
+		if(empty($args) || !is_string($args[0]) || $args[0] === '') {
+			$result['error'] = 'Empty command argument array.';
+			return $result;
+		}
+
+		$descriptors = array(
+			0 => array('pipe', 'r'),
+			1 => array('pipe', 'w'),
+			2 => array('pipe', 'w'),
+		);
+
+		$process = @proc_open($args, $descriptors, $pipes, null, null, array('bypass_shell' => true));
+		if(!is_resource($process)) {
+			$result['error'] = 'proc_open() failed to start process.';
+			return $result;
+		}
+
+		// Close stdin immediately; binary never reads stdin.
+		if(isset($pipes[0]) && is_resource($pipes[0])) {
+			fclose($pipes[0]);
+		}
+
+		stream_set_blocking($pipes[1], false);
+		stream_set_blocking($pipes[2], false);
+
+		$stdout = '';
+		$stderr = '';
+		$stdoutTruncated = false;
+		$deadline = microtime(true) + max(1, $timeoutSec);
+
+		$openPipes = array(1 => $pipes[1], 2 => $pipes[2]);
+
+		while(!empty($openPipes)) {
+			$remaining = $deadline - microtime(true);
+			if($remaining <= 0) {
+				$result['timedOut'] = true;
+				$result['error'] = "Process timed out after {$timeoutSec}s.";
+				@proc_terminate($process, 9);
+				break;
+			}
+
+			$read = array_values($openPipes);
+			$write = null;
+			$except = null;
+			$sec = (int) floor($remaining);
+			$usec = (int) (($remaining - $sec) * 1000000);
+			if($sec === 0 && $usec < 10000) {
+				$usec = 10000;
+			}
+
+			$ready = @stream_select($read, $write, $except, $sec, $usec);
+			if($ready === false) {
+				break;
+			}
+
+			foreach($read as $pipe) {
+				$chunk = fread($pipe, 65536);
+				if($chunk === '' || $chunk === false) {
+					if(feof($pipe)) {
+						$key = array_search($pipe, $openPipes, true);
+						if($key !== false) {
+							fclose($pipe);
+							unset($openPipes[$key]);
+						}
+					}
+					continue;
+				}
+
+				if($pipe === $pipes[1]) {
+					if(strlen($stdout) + strlen($chunk) > $maxStdoutBytes) {
+						$stdoutTruncated = true;
+						$result['error'] = "Process stdout exceeded limit of {$maxStdoutBytes} bytes.";
+						@proc_terminate($process, 9);
+						break 2;
+					}
+					$stdout .= $chunk;
+				} else if($pipe === $pipes[2]) {
+					if(strlen($stderr) < self::MAX_STDERR_BYTES) {
+						$stderr .= substr($chunk, 0, self::MAX_STDERR_BYTES - strlen($stderr));
+					}
+				}
+			}
+		}
+
+		foreach($openPipes as $pipe) {
+			if(is_resource($pipe)) {
+				fclose($pipe);
+			}
+		}
+
+		$exitCode = proc_close($process);
+
+		$result['exitCode'] = $stdoutTruncated ? -1 : $exitCode;
+		$result['stdout'] = $stdout;
+		$result['stderr'] = trim($stderr);
+		return $result;
+	}
+
+	/**
+	 * Compute the deterministic metadata cache file path and prefix for an image.
+	 *
+	 * The file stores pure, unmodified Zensally CropMetadata JSON.
+	 * Invalidation keys (source mtime, file size, binary version hash) live in the
+	 * cache filename so solver-parameter changes reuse the same metadata while image
+	 * replacements or binary upgrades trigger clean re-analysis.
+	 *
+	 * @return array{dir: string, prefix: string, path: string, lockPath: string}|null
+	 */
+	public static function buildMetadataCachePaths(
+		string $cacheBaseDir,
+		int $pageId,
+		string $imagePath,
+		string $binaryVersion
+	): ?array {
+		$stat = @stat($imagePath);
+		if($stat === false) {
+			return null;
+		}
+
+		$mtime = (int) $stat['mtime'];
+		$size = (int) $stat['size'];
+		$basename = basename($imagePath);
+		$fileKey = substr(hash('sha256', strtolower($basename)), 0, 16);
+		$verHash = substr(hash('sha256', trim($binaryVersion)), 0, 8);
+
+		$pageDir = rtrim($cacheBaseDir, '/\\') . DIRECTORY_SEPARATOR . 'p' . max(0, $pageId);
+		$prefix = $pageDir . DIRECTORY_SEPARATOR . $fileKey;
+
+		return array(
+			'dir' => $pageDir,
+			'prefix' => $prefix,
+			'path' => "{$prefix}.{$mtime}.{$size}.{$verHash}.crop.json",
+			'lockPath' => "{$prefix}.lock",
+		);
+	}
+
+	/**
+	 * Ensure native Zensally CropMetadata JSON exists in the persistent cache for an image.
+	 * Protects against concurrent writes and partial files via flock() + atomic rename().
+	 *
+	 * @return array{ok: bool, path: ?string, cacheHit: bool, error: ?string}
+	 */
+	public static function ensureMetadataCache(
+		string $binaryPath,
+		string $binaryVersion,
+		string $imagePath,
+		string $cacheBaseDir,
+		int $pageId,
+		int $analyzeTimeoutSec = 30
+	): array {
+		$paths = self::buildMetadataCachePaths($cacheBaseDir, $pageId, $imagePath, $binaryVersion);
+		if($paths === null) {
+			return array('ok' => false, 'path' => null, 'cacheHit' => false, 'error' => "Cannot stat source image: {$imagePath}");
+		}
+
+		$cacheFile = $paths['path'];
+		if(is_file($cacheFile) && @filesize($cacheFile) > 2) {
+			return array('ok' => true, 'path' => $cacheFile, 'cacheHit' => true, 'error' => null);
+		}
+
+		if(!is_dir($paths['dir']) && !@mkdir($paths['dir'], 0755, true) && !is_dir($paths['dir'])) {
+			return array('ok' => false, 'path' => null, 'cacheHit' => false, 'error' => "Cannot create metadata cache directory: {$paths['dir']}");
+		}
+
+		$lockHandle = @fopen($paths['lockPath'], 'c');
+		if($lockHandle === false) {
+			return array('ok' => false, 'path' => null, 'cacheHit' => false, 'error' => "Cannot open cache lock file: {$paths['lockPath']}");
+		}
+
+		try {
+			if(!flock($lockHandle, LOCK_EX)) {
+				return array('ok' => false, 'path' => null, 'cacheHit' => false, 'error' => "Cannot lock cache file: {$paths['lockPath']}");
+			}
+
+			// Re-check after acquiring lock in case a concurrent request just finished analyzing.
+			clearstatcache(true, $cacheFile);
+			if(is_file($cacheFile) && @filesize($cacheFile) > 2) {
+				return array('ok' => true, 'path' => $cacheFile, 'cacheHit' => true, 'error' => null);
+			}
+
+			$exec = self::runCommand(array($binaryPath, 'analyze', $imagePath), $analyzeTimeoutSec);
+			if($exec['timedOut'] || $exec['exitCode'] !== 0) {
+				$detail = $exec['error'] ?? ($exec['stderr'] !== '' ? $exec['stderr'] : "exit code {$exec['exitCode']}");
+				return array('ok' => false, 'path' => null, 'cacheHit' => false, 'error' => "smartcrop analyze failed: {$detail}");
+			}
+
+			$json = trim($exec['stdout']);
+			$decoded = json_decode($json, true);
+			if(!is_array($decoded) || !isset($decoded['v']) || (int) $decoded['v'] !== 1) {
+				return array('ok' => false, 'path' => null, 'cacheHit' => false, 'error' => 'smartcrop analyze returned invalid CropMetadata JSON.');
+			}
+
+			$tmpFile = $cacheFile . '.tmp.' . getmypid() . '.' . bin2hex(random_bytes(4));
+			$written = @file_put_contents($tmpFile, $json . "\n", LOCK_EX);
+			if($written === false || $written < strlen($json)) {
+				@unlink($tmpFile);
+				return array('ok' => false, 'path' => null, 'cacheHit' => false, 'error' => "Failed writing metadata temp file: {$tmpFile}");
+			}
+
+			if(!@rename($tmpFile, $cacheFile)) {
+				@unlink($tmpFile);
+				return array('ok' => false, 'path' => null, 'cacheHit' => false, 'error' => "Failed moving metadata file into cache: {$cacheFile}");
+			}
+
+			// Remove obsolete metadata versions for this same image basename.
+			$existing = glob($paths['prefix'] . '.*.crop.json');
+			if(is_array($existing)) {
+				foreach($existing as $oldFile) {
+					if($oldFile !== $cacheFile) {
+						@unlink($oldFile);
+					}
+				}
+			}
+
+			return array('ok' => true, 'path' => $cacheFile, 'cacheHit' => false, 'error' => null);
+		} finally {
+			@flock($lockHandle, LOCK_UN);
+			fclose($lockHandle);
+		}
+	}
+
+	/**
+	 * Compute a validated smart crop rectangle for an image, using the persistent
+	 * metadata cache and retrying analysis once if a cached metadata file is corrupted.
+	 *
+	 * @return array{
+	 *   ok: bool,
+	 *   rect: ?array{x: int, y: int, width: int, height: int},
+	 *   cacheHit: bool,
+	 *   error: ?string
+	 * }
+	 */
+	public static function computeCrop(
+		string $binaryPath,
+		string $binaryVersion,
+		string $imagePath,
+		int $origWidth,
+		int $origHeight,
+		int $targetWidth,
+		int $targetHeight,
+		string $cacheBaseDir,
+		int $pageId,
+		array $solverConfig,
+		int $analyzeTimeoutSec = 30,
+		int $cropTimeoutSec = 10
+	): array {
+		if($origWidth <= 0 || $origHeight <= 0 || $targetWidth <= 0 || $targetHeight <= 0) {
+			return array('ok' => false, 'rect' => null, 'cacheHit' => false, 'error' => 'Invalid source or target dimensions.');
+		}
+
+		for($attempt = 0; $attempt < 2; $attempt++) {
+			$meta = self::ensureMetadataCache(
+				$binaryPath,
+				$binaryVersion,
+				$imagePath,
+				$cacheBaseDir,
+				$pageId,
+				$analyzeTimeoutSec
+			);
+			if(!$meta['ok'] || $meta['path'] === null) {
+				return array('ok' => false, 'rect' => null, 'cacheHit' => false, 'error' => $meta['error']);
+			}
+
+			$args = self::buildCropArgs(
+				$binaryPath,
+				$meta['path'],
+				$origWidth,
+				$origHeight,
+				$targetWidth,
+				$targetHeight,
+				$solverConfig
+			);
+
+			$exec = self::runCommand($args, $cropTimeoutSec, 65536);
+			if(!$exec['timedOut'] && $exec['exitCode'] === 0) {
+				$decoded = json_decode(trim($exec['stdout']), true);
+				if(!is_array($decoded)) {
+					return array('ok' => false, 'rect' => null, 'cacheHit' => $meta['cacheHit'], 'error' => 'smartcrop crop returned non-JSON output.');
+				}
+
+				$rect = self::validateCropRect($decoded, $origWidth, $origHeight, $targetWidth, $targetHeight);
+				if($rect === null) {
+					return array('ok' => false, 'rect' => null, 'cacheHit' => $meta['cacheHit'], 'error' => 'smartcrop crop returned out-of-bounds or invalid aspect crop coordinates.');
+				}
+
+				return array('ok' => true, 'rect' => $rect, 'cacheHit' => $meta['cacheHit'], 'error' => null);
+			}
+
+			// If a cached metadata file failed to parse, evict it and retry analysis once.
+			if($meta['cacheHit'] && $attempt === 0) {
+				@unlink($meta['path']);
+				continue;
+			}
+
+			$detail = $exec['error'] ?? ($exec['stderr'] !== '' ? $exec['stderr'] : "exit code {$exec['exitCode']}");
+			return array('ok' => false, 'rect' => null, 'cacheHit' => $meta['cacheHit'], 'error' => "smartcrop crop failed: {$detail}");
+		}
+
+		return array('ok' => false, 'rect' => null, 'cacheHit' => false, 'error' => 'smartcrop crop failed after retry.');
+	}
+
+	/**
+	 * Validate decoded crop coordinates against source image bounds and target aspect ratio.
+	 *
+	 * @param array<string, mixed> $decoded
+	 * @return array{x: int, y: int, width: int, height: int}|null
+	 */
+	public static function validateCropRect(
+		array $decoded,
+		int $origWidth,
+		int $origHeight,
+		int $targetWidth,
+		int $targetHeight
+	): ?array {
+		foreach(array('x', 'y', 'width', 'height') as $key) {
+			if(!array_key_exists($key, $decoded) || !is_int($decoded[$key])) {
+				return null;
+			}
+		}
+
+		$x = $decoded['x'];
+		$y = $decoded['y'];
+		$w = $decoded['width'];
+		$h = $decoded['height'];
+
+		if($x < 0 || $y < 0 || $w < 1 || $h < 1) {
+			return null;
+		}
+		if($x + $w > $origWidth || $y + $h > $origHeight) {
+			return null;
+		}
+
+		// Verify target aspect ratio holds within inevitable integer pixel rounding (+/- 2 px tolerance).
+		$targetRatio = $targetWidth / $targetHeight;
+		$expectedW = $h * $targetRatio;
+		$expectedH = $w / $targetRatio;
+		if(abs($w - $expectedW) > 2.0 && abs($h - $expectedH) > 2.0) {
+			return null;
+		}
+
+		return array(
+			'x' => $x,
+			'y' => $y,
+			'width' => $w,
+			'height' => $h,
+		);
+	}
+
+	/**
+	 * Delete cached metadata files associated with a single image basename on a page.
+	 */
+	public static function cleanupMetadataForImage(string $cacheBaseDir, int $pageId, string $basename): int {
+		$fileKey = substr(hash('sha256', strtolower(basename($basename))), 0, 16);
+		$pageDir = rtrim($cacheBaseDir, '/\\') . DIRECTORY_SEPARATOR . 'p' . max(0, $pageId);
+		if(!is_dir($pageDir)) {
+			return 0;
+		}
+
+		$deleted = 0;
+		$patterns = array(
+			$pageDir . DIRECTORY_SEPARATOR . $fileKey . '.*.crop.json',
+			$pageDir . DIRECTORY_SEPARATOR . $fileKey . '.lock',
+		);
+
+		foreach($patterns as $pattern) {
+			$files = glob($pattern);
+			if(!is_array($files)) continue;
+			foreach($files as $file) {
+				if(is_file($file) && @unlink($file)) {
+					$deleted++;
+				}
+			}
+		}
+
+		return $deleted;
+	}
+
+	/**
+	 * Delete the entire metadata cache directory for a deleted page.
+	 */
+	public static function cleanupMetadataForPage(string $cacheBaseDir, int $pageId): int {
+		$pageDir = rtrim($cacheBaseDir, '/\\') . DIRECTORY_SEPARATOR . 'p' . max(0, $pageId);
+		if(!is_dir($pageDir)) {
+			return 0;
+		}
+
+		$deleted = 0;
+		$entries = scandir($pageDir);
+		if(is_array($entries)) {
+			foreach($entries as $entry) {
+				if($entry === '.' || $entry === '..') continue;
+				$full = $pageDir . DIRECTORY_SEPARATOR . $entry;
+				if(is_file($full) && @unlink($full)) {
+					$deleted++;
+				}
+			}
+		}
+		@rmdir($pageDir);
+		return $deleted;
+	}
+}

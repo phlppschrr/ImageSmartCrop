@@ -1,0 +1,8 @@
+# Prevent direct HTTP downloads of smartcrop binaries if placed under webroot.
+<IfModule mod_authz_core.c>
+    Require all denied
+</IfModule>
+<IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+</IfModule>

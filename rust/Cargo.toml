@@ -1,0 +1,28 @@
+[package]
+name = "smartcrop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+license = "AGPL-3.0-only"
+description = "Portable local smart-cropping CLI for ProcessWire ImageSmartCrop, powered by Zensally CropAnalyzerV2."
+readme = "../README.md"
+repository = "https://github.com/processwire-community/ImageSmartCrop"
+
+[[bin]]
+name = "smartcrop"
+path = "src/main.rs"
+
+[dependencies]
+# Pinned reproducible commit of imazen/zensally (v0.2.0 + SIMD improvements)
+# Only enable the required `std` and `analyzer_v2` (YuNet + MicroSalNet v3 + SelfieSeg) features.
+zensally = { git = "https://github.com/imazen/zensally.git", rev = "137abc9be10d225edbd6e6c7d6f3ddc13e06ab2f", default-features = false, features = ["std"] }
+zensally-tract = { git = "https://github.com/imazen/zensally.git", rev = "137abc9be10d225edbd6e6c7d6f3ddc13e06ab2f", default-features = false, features = ["analyzer_v2"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

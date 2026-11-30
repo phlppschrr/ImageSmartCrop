@@ -1,0 +1,6 @@
+{
+  "name": "ImageSmartCrop",
+  "description": "Automatic smart cropping for ProcessWire powered by a portable local Zensally CropAnalyzerV2 Rust CLI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

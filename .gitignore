@@ -1,0 +1,19 @@
+# Dependencies and build artifacts
+node_modules/
+dist/
+rust/target/
+
+# Environment and local files
+.env
+.env.local
+.DS_Store
+
+# Test output / temporary files
+tests/tmp/
+*.crop.json
+!tests/fixtures/*.crop.json
+
+# Built local binaries (release binaries are distributed via GitHub Releases)
+processwire/bin/smartcrop-*
+!processwire/bin/.htaccess
+!processwire/bin/README.md
