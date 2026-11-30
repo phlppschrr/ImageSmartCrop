@@ -1,0 +1,20 @@
+# Exclude files not needed for ProcessWire module installation from GitHub ZIP / git archive exports.
+# ProcessWire's "Download from URL" / GitHub ZIP installer honors these rules automatically.
+
+/rust export-ignore
+/tests export-ignore
+/docs export-ignore
+/.github export-ignore
+/.gitignore export-ignore
+/.gitattributes export-ignore
+/LICENSES/AGPL-3.0 export-ignore
+
+# Exclude non-ProcessWire workspace files if present in the repository
+/src export-ignore
+/index.html export-ignore
+/metadata.json export-ignore
+/package.json export-ignore
+/bun.lock export-ignore
+/tsconfig.json export-ignore
+/vite.config.ts export-ignore
+/.env.example export-ignore

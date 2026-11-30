@@ -28,12 +28,12 @@ jobs:
             artifact: smartcrop-linux-aarch64
             use_musl: true
             run_tests: true
-          - os: macos-14
+          - os: macos-15
             target: aarch64-apple-darwin
             artifact: smartcrop-macos-aarch64
             use_musl: false
             run_tests: true
-          - os: macos-13
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             artifact: smartcrop-macos-x86_64
             use_musl: false
@@ -84,7 +84,11 @@ jobs:
           mkdir -p dist-bin
           cp "rust/target/${{ matrix.target }}/release/smartcrop" "dist-bin/${{ matrix.artifact }}"
           chmod +x "dist-bin/${{ matrix.artifact }}"
-          sha256sum "dist-bin/${{ matrix.artifact }}" > "dist-bin/${{ matrix.artifact }}.sha256"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "dist-bin/${{ matrix.artifact }}" > "dist-bin/${{ matrix.artifact }}.sha256"
+          else
+            shasum -a 256 "dist-bin/${{ matrix.artifact }}" > "dist-bin/${{ matrix.artifact }}.sha256"
+          fi
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@v4
@@ -104,10 +108,10 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: smartcrop-linux-x86_64
-          path: processwire/bin
+          path: bin
 
       - name: Make binary executable
-        run: chmod +x processwire/bin/smartcrop-linux-x86_64
+        run: chmod +x bin/smartcrop-linux-x86_64
 
       - name: Setup PHP 8.2 with GD & EXIF
         uses: shivammathur/setup-php@v2
@@ -117,18 +121,18 @@ jobs:
 
       - name: Lint PHP module files
         run: |
-          php -l processwire/ImageSmartCrop.info.php
-          php -l processwire/SmartCropRunner.php
-          php -l processwire/ImageSmartCrop.module.php
-          php -l processwire/ImageSmartCropConfig.php
+          php -l ImageSmartCrop.info.php
+          php -l SmartCropRunner.php
+          php -l ImageSmartCrop.module.php
+          php -l ImageSmartCropConfig.php
           php -l tests/php/run_tests.php
           php -l tests/php/test_module_hooks.php
           php -l tests/php/test_module_config.php
 
       - name: Run PHP functional & integration tests against real Linux binary
         run: |
-          php tests/php/run_tests.php processwire/bin/smartcrop-linux-x86_64
-          php tests/php/test_module_hooks.php processwire/bin/smartcrop-linux-x86_64
+          php tests/php/run_tests.php bin/smartcrop-linux-x86_64
+          php tests/php/test_module_hooks.php bin/smartcrop-linux-x86_64
           php tests/php/test_module_config.php
 
   release:
@@ -146,14 +150,8 @@ jobs:
           path: release-artifacts
           merge-multiple: true
 
-      - name: Build installable ProcessWire module archive
-        run: |
-          mkdir -p staging/ImageSmartCrop
-          cp -r processwire/* staging/ImageSmartCrop/
-          cp processwire/bin/.htaccess staging/ImageSmartCrop/bin/.htaccess
-          cp LICENSES/MIT staging/ImageSmartCrop/LICENSE-MIT
-          cp LICENSES/THIRD-PARTY-NOTICES.md staging/ImageSmartCrop/THIRD-PARTY-NOTICES.md
-          (cd staging && zip -r ../ImageSmartCrop-module.zip ImageSmartCrop)
+      - name: Build installable ProcessWire module archive (honoring .gitattributes export-ignore)
+        run: git archive --format=zip --prefix=ImageSmartCrop/ -o ImageSmartCrop-module.zip HEAD
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

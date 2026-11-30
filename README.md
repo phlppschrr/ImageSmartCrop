@@ -39,38 +39,27 @@ Zensally CropAnalyzerV2 (64×48 native CropMetadata JSON)
 
 ## Repository Structure
 
+ProcessWire module files live directly at the repository root so the module can be installed directly from GitHub via ProcessWire's module installer. Non-ProcessWire development files (`rust/`, `tests/`, `docs/`, `.github/`, etc.) are excluded automatically from GitHub ZIP exports via `.gitattributes` (`export-ignore`).
+
 ```text
 ImageSmartCrop/
-├── rust/
-│   ├── Cargo.toml                 # Pinned Zensally commit (analyzer_v2 only)
-│   ├── Cargo.lock                 # Reproducible Rust lockfile
-│   ├── src/
-│   │   ├── lib.rs                 # Image decoding, EXIF handling, Zensally bridge
-│   │   └── main.rs                # `smartcrop` CLI (analyze / crop)
-│   └── tests/
-│       └── integration.rs         # Rust unit, EXIF, format, and direct-vs-metadata tests
-├── processwire/
-│   ├── ImageSmartCrop.info.php    # ProcessWire module metadata
-│   ├── ImageSmartCrop.module.php  # Native Pageimage::size & lifecycle hooks
-│   ├── ImageSmartCropConfig.php   # Native ProcessWire ModuleConfig UI
-│   ├── SmartCropRunner.php        # Safe proc_open() runner, metadata cache, validation
-│   └── bin/
-│       ├── .htaccess              # Blocks direct HTTP downloads of binaries
-│       └── README.md
-├── tests/
-│   └── php/
-│       ├── run_tests.php          # PHP eligibility, security, cache & real-binary tests
-│       └── test_module_hooks.php  # ProcessWire hook lifecycle tests
-├── docs/
-│   └── BUILD.md                   # macOS, Linux musl, and cargo-zigbuild instructions
-├── .github/
-│   └── workflows/
-│       └── build.yml              # 4-platform CI build, Linux execution & release packaging
+├── ImageSmartCrop.info.php        # ProcessWire module metadata
+├── ImageSmartCrop.module.php      # Native Pageimage::size & lifecycle hooks
+├── ImageSmartCropConfig.php       # Native ProcessWire ModuleConfig UI
+├── SmartCropRunner.php            # Safe proc_open() runner, metadata cache, validation
+├── bin/
+│   ├── .htaccess                  # Blocks direct HTTP downloads of binaries
+│   └── README.md
 ├── LICENSES/
 │   ├── MIT                        # ProcessWire PHP module license
-│   ├── AGPL-3.0                   # Rust CLI license (Zensally)
+│   ├── AGPL-3.0                   # Rust CLI license (excluded from module ZIP export)
 │   └── THIRD-PARTY-NOTICES.md     # Dependency & embedded model attribution
-└── README.md
+├── README.md
+├── .gitattributes                 # Excludes dev/Rust/test files from GitHub ZIP exports
+├── rust/                          # (export-ignore) Rust CLI crate (pinned Zensally)
+├── tests/                         # (export-ignore) PHP & benchmark test suites
+├── docs/                          # (export-ignore) Native & cross-build documentation
+└── .github/workflows/build.yml    # (export-ignore) 4-platform CI & release workflow
 ```
 
 ---
@@ -85,7 +74,7 @@ ImageSmartCrop/
 
 ### Steps
 
-1. Copy the contents of `processwire/` to `site/modules/ImageSmartCrop/`.
+1. Install the module directly from GitHub in ProcessWire Admin (**Modules → New → Add Module From URL** using the GitHub archive ZIP URL), or copy the root module files (`ImageSmartCrop*.php`, `SmartCropRunner.php`, `bin/`) into `site/modules/ImageSmartCrop/`.
 2. Place the prebuilt (or locally compiled) binary for your server platform in `site/modules/ImageSmartCrop/bin/` (or outside your webroot and configure **Custom Binary Path**):
    - `smartcrop-linux-x86_64` (Linux Intel/AMD, static musl)
    - `smartcrop-linux-aarch64` (Linux ARM64, static musl)
@@ -268,5 +257,5 @@ Measured locally on Linux x86-64 with the statically linked release binary (`tes
 ## Licensing
 
 - **Rust CLI (`rust/`)**: Licensed under **AGPL-3.0-only** (see [`LICENSES/AGPL-3.0`](LICENSES/AGPL-3.0)), matching Zensally's open-source license. Full corresponding source code is included in this repository.
-- **ProcessWire Module (`processwire/`)**: Licensed under **MIT** (see [`LICENSES/MIT`](LICENSES/MIT)).
+- **ProcessWire Module (`ImageSmartCrop*.php`, `SmartCropRunner.php`)**: Licensed under **MIT** (see [`LICENSES/MIT`](LICENSES/MIT)).
 - **Third-Party & Model Weight Notices**: See [`LICENSES/THIRD-PARTY-NOTICES.md`](LICENSES/THIRD-PARTY-NOTICES.md). Review embedded model weight terms before public binary redistribution.

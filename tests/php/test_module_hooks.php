@@ -122,7 +122,7 @@ namespace ProcessWire {
 }
 
 namespace {
-	require_once __DIR__ . '/../../processwire/ImageSmartCrop.module.php';
+	require_once __DIR__ . '/../../ImageSmartCrop.module.php';
 
 	use ProcessWire\HookEvent;
 	use ProcessWire\ImageSmartCrop;

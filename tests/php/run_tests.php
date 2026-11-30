@@ -8,7 +8,7 @@
 
 declare(strict_types=1);
 
-require_once __DIR__ . '/../../processwire/SmartCropRunner.php';
+require_once __DIR__ . '/../../SmartCropRunner.php';
 
 use ProcessWire\SmartCropRunner;
 
@@ -295,7 +295,7 @@ if(is_file($binaryPath) && is_executable($binaryPath)) {
 	}
 
 	// Concurrent metadata write safety (3 simultaneous workers via flock + atomic rename)
-	$workerCode = 'require ' . var_export(realpath(__DIR__ . '/../../processwire/SmartCropRunner.php'), true)
+	$workerCode = 'require ' . var_export(realpath(__DIR__ . '/../../SmartCropRunner.php'), true)
 		. '; $r = ProcessWire\\SmartCropRunner::ensureMetadataCache($argv[1], $argv[2], $argv[3], $argv[4], 2042); echo json_encode($r);';
 	$procs = array();
 	$workerPipes = array();

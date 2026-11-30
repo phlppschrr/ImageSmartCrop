@@ -31,12 +31,12 @@ cd rust
 # Apple Silicon (native on M1/M2/M3/M4)
 rustup target add aarch64-apple-darwin
 cargo build --release --locked --target aarch64-apple-darwin
-cp target/aarch64-apple-darwin/release/smartcrop ../processwire/bin/smartcrop-macos-aarch64
+cp target/aarch64-apple-darwin/release/smartcrop ../bin/smartcrop-macos-aarch64
 
 # Intel macOS (cross-compiled natively from Apple Silicon macOS)
 rustup target add x86_64-apple-darwin
 cargo build --release --locked --target x86_64-apple-darwin
-cp target/x86_64-apple-darwin/release/smartcrop ../processwire/bin/smartcrop-macos-x86_64
+cp target/x86_64-apple-darwin/release/smartcrop ../bin/smartcrop-macos-x86_64
 ```
 
 Run tests locally:
@@ -63,7 +63,7 @@ ldd target/x86_64-unknown-linux-musl/release/smartcrop
 
 # Execute and verify on Linux
 cargo test --release --locked --target x86_64-unknown-linux-musl
-cp target/x86_64-unknown-linux-musl/release/smartcrop ../processwire/bin/smartcrop-linux-x86_64
+cp target/x86_64-unknown-linux-musl/release/smartcrop ../bin/smartcrop-linux-x86_64
 ```
 
 For Linux ARM64 on an ARM64 Linux host, substitute `aarch64-unknown-linux-musl` and `smartcrop-linux-aarch64`.
@@ -84,8 +84,8 @@ cd rust
 cargo zigbuild --release --locked --target x86_64-unknown-linux-musl
 cargo zigbuild --release --locked --target aarch64-unknown-linux-musl
 
-cp target/x86_64-unknown-linux-musl/release/smartcrop ../processwire/bin/smartcrop-linux-x86_64
-cp target/aarch64-unknown-linux-musl/release/smartcrop ../processwire/bin/smartcrop-linux-aarch64
+cp target/x86_64-unknown-linux-musl/release/smartcrop ../bin/smartcrop-linux-x86_64
+cp target/aarch64-unknown-linux-musl/release/smartcrop ../bin/smartcrop-linux-aarch64
 ```
 
 > **Important:** Compilation alone does not prove runtime compatibility. Always execute and test cross-compiled Linux binaries on a real Linux host (or via Docker / the included GitHub Actions workflow `.github/workflows/build.yml`).
@@ -94,4 +94,4 @@ cp target/aarch64-unknown-linux-musl/release/smartcrop ../processwire/bin/smartc
 
 ## 4. Automated CI & Release Builds
 
-The workflow `.github/workflows/build.yml` builds and executes native tests on all four target platforms (`ubuntu-latest`, `ubuntu-24.04-arm`, `macos-14`, `macos-13`), verifies static musl linking via `ldd`, runs the PHP test suite against the compiled Linux binary, and attaches all four binaries + SHA-256 checksums + an installable `ImageSmartCrop-module.zip` to tagged `v*` GitHub Releases.
+The workflow `.github/workflows/build.yml` builds and executes native tests on all four target platforms (`ubuntu-latest`, `ubuntu-24.04-arm`, `macos-15`, `macos-15-intel`), verifies static musl linking via `ldd`, runs the PHP test suite against the compiled Linux binary, and attaches all four binaries + SHA-256 checksums + an installable `ImageSmartCrop-module.zip` to tagged `v*` GitHub Releases.

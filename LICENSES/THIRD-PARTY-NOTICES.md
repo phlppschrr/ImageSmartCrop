@@ -7,7 +7,7 @@ documented CLI interface (`smartcrop analyze` / `smartcrop crop` via stdin/stdou
    against `zensally` and `zensally-tract` under AGPL-3.0-only. Complete corresponding
    source code (`rust/Cargo.toml`, `rust/Cargo.lock`, `rust/src/`) is provided in this
    repository alongside any distributed binaries.
-2. **ProcessWire PHP module (`processwire/`)**: Intended to be licensed under **MIT**
+2. **ProcessWire PHP module (`ImageSmartCrop*.php`, `SmartCropRunner.php`)**: Intended to be licensed under **MIT**
    as a standalone ProcessWire module invoking an external CLI binary. Note: No legal
    warranty or formal legal opinion is implied regarding license boundary separation
    between the PHP module and AGPL-3.0 binaries; review licensing requirements before
