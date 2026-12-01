@@ -19,15 +19,17 @@ only and does not constitute legal advice.
 
 ## Corresponding Source Code Offer (AGPL-3.0)
 
-Every prebuilt `smartcrop-*` binary distributed in `bin/` or attached to a GitHub
-Release is compiled from the corresponding source code, locked dependency graph, and
-CI build definitions published in this repository:
+Every prebuilt `smartcrop-*` binary distributed in a GitHub Release (inside
+`ImageSmartCrop-module.zip` or as an individual platform asset) is compiled from
+the corresponding source code, locked dependency graph, and CI build definitions
+published in this repository:
 
 - **Repository**: https://github.com/phlppschrr/ImageSmartCrop
 - **Rust CLI source & manifest**: `rust/src/`, `rust/Cargo.toml`, `rust/Cargo.lock`
 - **Build workflow & verification scripts**: `.github/workflows/build.yml`, `.github/scripts/`
-- **Traceability manifest**: `.github/build-manifest.json` (maps each binary's SHA-256
-  and byte size to the `built_from_commit` Git SHA and `source_fingerprint`)
+- **Traceability manifest**: `build-manifest.json` attached to each GitHub Release
+  (maps each binary's SHA-256 and byte size to the `built_from_commit` Git SHA and
+  `source_fingerprint`)
 - **Pinned upstream Zensally source**: https://github.com/imazen/zensally/tree/137abc9be10d225edbd6e6c7d6f3ddc13e06ab2f
 
 ProcessWire module ZIP archives exclude development directories (`rust/`, `.github/`,

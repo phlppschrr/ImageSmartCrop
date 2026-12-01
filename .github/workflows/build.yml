@@ -1,19 +1,20 @@
-name: Build, Test & Distribute ImageSmartCrop
+name: Build, Test & Release ImageSmartCrop
 
 on:
   push:
     branches: [main]
     tags: ["v*"]
   pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       force_rebuild:
-        description: "Force rebuilding all 4 Rust binaries even when sources and binaries are up to date"
+        description: "Force rebuilding Rust binaries even when the latest GitHub Release matches the current Rust source fingerprint"
         required: false
         default: false
         type: boolean
 
-# Least-privilege default: read-only unless a specific job needs to push binaries or publish releases.
+# Least-privilege default: read-only unless the release job publishes a GitHub Release.
 permissions:
   contents: read
 
@@ -24,85 +25,315 @@ concurrency:
 
 jobs:
   detect-changes:
-    name: Detect Rust Build Requirements
+    name: Detect Build & Release Requirements
     runs-on: ubuntu-latest
     outputs:
-      source_fingerprint: ${{ steps.fingerprint.outputs.source_fingerprint }}
-      test_fingerprint: ${{ steps.fingerprint.outputs.test_fingerprint }}
-      needs_rust_build: ${{ steps.fingerprint.outputs.needs_rust_build }}
-      binaries_need_commit: ${{ steps.fingerprint.outputs.binaries_need_commit }}
-      reason: ${{ steps.fingerprint.outputs.reason }}
+      source_fingerprint: ${{ steps.detect.outputs.source_fingerprint }}
+      test_fingerprint: ${{ steps.detect.outputs.test_fingerprint }}
+      module_version: ${{ steps.detect.outputs.module_version }}
+      release_tag: ${{ steps.detect.outputs.release_tag }}
+      should_release: ${{ steps.detect.outputs.should_release }}
+      prev_release_tag: ${{ steps.detect.outputs.prev_release_tag }}
+      prev_release_matches: ${{ steps.detect.outputs.prev_release_matches }}
+      needs_rust_build: ${{ steps.detect.outputs.needs_rust_build }}
+      needs_rust_tests: ${{ steps.detect.outputs.needs_rust_tests }}
+      reason: ${{ steps.detect.outputs.reason }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
           fetch-depth: 1
 
-      - name: Compute deterministic Rust fingerprint and verify prebuilt binaries
-        id: fingerprint
+      - name: Inspect Rust fingerprint, module version, and latest GitHub Release
+        id: detect
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_FULL: ${{ github.ref }}
+          GITHUB_ACTOR_NAME: ${{ github.actor }}
           FORCE_REBUILD: ${{ inputs.force_rebuild == true }}
         run: |
           set -euo pipefail
 
           SOURCE_FP="$(bash .github/scripts/rust-fingerprint.sh --source --verbose)"
           TEST_FP="$(bash .github/scripts/rust-fingerprint.sh --tests)"
+          MODULE_VERSION="$(bash .github/scripts/read-version.sh)"
 
-          NEEDS_BUILD="false"
-          BINARIES_NEED_COMMIT="false"
-          REASON="Rust sources, tests, and all 4 prebuilt binaries are up to date."
+          # Determine target release tag and whether this run should publish a release.
+          SHOULD_RELEASE="false"
+          if [[ "$GITHUB_REF_FULL" == refs/tags/v* ]]; then
+            RELEASE_TAG="${GITHUB_REF_FULL#refs/tags/}"
+            SHOULD_RELEASE="true"
+          else
+            RELEASE_TAG="v${MODULE_VERSION}"
+            if [[ ( "$EVENT_NAME" == "push" || "$EVENT_NAME" == "workflow_dispatch" ) && "$GITHUB_REF_FULL" == "refs/heads/main" && "$GITHUB_ACTOR_NAME" != "github-actions[bot]" ]]; then
+              if git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+                SHOULD_RELEASE="false"
+              else
+                SHOULD_RELEASE="true"
+              fi
+            fi
+          fi
+
+          # Inspect the latest published GitHub Release for reusable verified binaries.
+          PREV_RELEASE_TAG=""
+          PREV_RELEASE_MATCHES="false"
+          PREV_TEST_FP=""
+
+          rm -rf /tmp/latest-release.json /tmp/prev-manifest
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/latest" > /tmp/latest-release.json 2>/dev/null; then
+            mapfile -t REL_INFO < <(python3 - /tmp/latest-release.json <<'PY'
+          import json
+          import sys
+
+          data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+          tag = data.get("tag_name", "") or ""
+          assets = {a.get("name", "") for a in data.get("assets", [])}
+          required = {
+              "smartcrop-linux-x86_64",
+              "smartcrop-linux-x86_64.sha256",
+              "smartcrop-linux-aarch64",
+              "smartcrop-linux-aarch64.sha256",
+              "smartcrop-macos-x86_64",
+              "smartcrop-macos-x86_64.sha256",
+              "smartcrop-macos-aarch64",
+              "smartcrop-macos-aarch64.sha256",
+              "build-manifest.json",
+          }
+          print(tag)
+          print("true" if required.issubset(assets) else "false")
+          PY
+            )
+            PREV_RELEASE_TAG="${REL_INFO[0]:-}"
+            HAS_ALL_ASSETS="${REL_INFO[1]:-false}"
+
+            if [[ -n "$PREV_RELEASE_TAG" && "$HAS_ALL_ASSETS" == "true" ]]; then
+              mkdir -p /tmp/prev-manifest
+              if gh release download "$PREV_RELEASE_TAG" -p "build-manifest.json" -D /tmp/prev-manifest --clobber >/dev/null 2>&1; then
+                mapfile -t MANIFEST_INFO < <(python3 - /tmp/prev-manifest/build-manifest.json <<'PY'
+          import json
+          import sys
+
+          try:
+              data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+              print(data.get("source_fingerprint", "") or "")
+              print(data.get("test_fingerprint", "") or "")
+          except Exception:
+              print("")
+              print("")
+          PY
+                )
+                PREV_SOURCE_FP="${MANIFEST_INFO[0]:-}"
+                PREV_TEST_FP="${MANIFEST_INFO[1]:-}"
+                if [[ "$PREV_SOURCE_FP" == "$SOURCE_FP" ]]; then
+                  PREV_RELEASE_MATCHES="true"
+                fi
+              fi
+            fi
+          fi
+
+          NEEDS_RUST_BUILD="false"
+          NEEDS_RUST_TESTS="false"
 
           if [[ "$EVENT_NAME" == "workflow_dispatch" && "$FORCE_REBUILD" == "true" ]]; then
-            NEEDS_BUILD="true"
-            BINARIES_NEED_COMMIT="true"
+            NEEDS_RUST_BUILD="true"
+            NEEDS_RUST_TESTS="true"
             REASON="Manual force_rebuild requested via workflow_dispatch."
-          else
-            if VERIFY_ERR="$(bash .github/scripts/verify-binaries.sh bin --manifest .github/build-manifest.json --expected-fingerprint "$SOURCE_FP" 2>&1)"; then
-              MANIFEST_TEST_FP="$(python3 -c 'import json; print(json.load(open(".github/build-manifest.json")).get("test_fingerprint", ""))')"
-              if [[ "$MANIFEST_TEST_FP" != "$TEST_FP" ]]; then
-                NEEDS_BUILD="true"
-                BINARIES_NEED_COMMIT="false"
-                REASON="Rust integration tests changed (prebuilt binaries match current Rust sources)."
-              fi
+          elif [[ "$PREV_RELEASE_MATCHES" == "true" ]]; then
+            if [[ "$PREV_TEST_FP" != "$TEST_FP" ]]; then
+              NEEDS_RUST_TESTS="true"
+              REASON="Rust integration tests changed (compiled binaries in ${PREV_RELEASE_TAG} still match current Rust sources)."
             else
-              NEEDS_BUILD="true"
-              BINARIES_NEED_COMMIT="true"
-              REASON="Prebuilt binaries missing, invalid, or out of sync with Rust sources: $(printf '%s' "$VERIFY_ERR" | tail -n 1)"
+              REASON="Rust sources and tests match latest release ${PREV_RELEASE_TAG}; reusing prebuilt binaries."
+            fi
+          else
+            NEEDS_RUST_BUILD="true"
+            NEEDS_RUST_TESTS="true"
+            if [[ -z "$PREV_RELEASE_TAG" ]]; then
+              REASON="No previous GitHub Release with build-manifest.json found; building Rust binaries."
+            else
+              REASON="Rust source fingerprint changed (or release assets/manifest incomplete) compared to latest release ${PREV_RELEASE_TAG}."
             fi
           fi
 
           {
             echo "source_fingerprint=${SOURCE_FP}"
             echo "test_fingerprint=${TEST_FP}"
-            echo "needs_rust_build=${NEEDS_BUILD}"
-            echo "binaries_need_commit=${BINARIES_NEED_COMMIT}"
+            echo "module_version=${MODULE_VERSION}"
+            echo "release_tag=${RELEASE_TAG}"
+            echo "should_release=${SHOULD_RELEASE}"
+            echo "prev_release_tag=${PREV_RELEASE_TAG}"
+            echo "prev_release_matches=${PREV_RELEASE_MATCHES}"
+            echo "needs_rust_build=${NEEDS_RUST_BUILD}"
+            echo "needs_rust_tests=${NEEDS_RUST_TESTS}"
             echo "reason=${REASON}"
           } >> "$GITHUB_OUTPUT"
 
           {
-            echo "### Rust Change Detection"
+            echo "### Build & Release Detection"
+            echo "- **Module version (\`ImageSmartCrop.info.php\`):** \`${MODULE_VERSION}\`"
+            echo "- **Target release tag:** \`${RELEASE_TAG}\` (publish release: \`${SHOULD_RELEASE}\`)"
+            echo "- **Latest previous release:** \`${PREV_RELEASE_TAG:-none}\` (matches Rust source: \`${PREV_RELEASE_MATCHES}\`)"
             echo "- **Source fingerprint:** \`${SOURCE_FP}\`"
-            echo "- **Test fingerprint:** \`${TEST_FP}\`"
-            echo "- **Needs Rust build:** \`${NEEDS_BUILD}\`"
-            echo "- **Binaries need update:** \`${BINARIES_NEED_COMMIT}\`"
+            echo "- **Needs Rust binary build:** \`${NEEDS_RUST_BUILD}\`"
+            echo "- **Needs Rust test run:** \`${NEEDS_RUST_TESTS}\`"
             echo "- **Reason:** ${REASON}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  build-rust:
-    name: Build ${{ matrix.artifact }}
+  build-linux:
+    name: Build & Test smartcrop-linux-x86_64
     needs: detect-changes
-    if: needs.detect-changes.outputs.needs_rust_build == 'true'
+    if: |
+      needs.detect-changes.outputs.needs_rust_build == 'true' ||
+      needs.detect-changes.outputs.needs_rust_tests == 'true'
+    # >>> RUST-BUILD-CONFIG-START
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Install Rust toolchain (MSRV >= 1.91)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: x86_64-unknown-linux-musl
+
+      - name: Install musl-tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Build static Linux x86_64 release binary
+        working-directory: rust
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl
+      # <<< RUST-BUILD-CONFIG-END
+
+      - name: Verify static linking on Linux musl
+        run: |
+          BIN="rust/target/x86_64-unknown-linux-musl/release/smartcrop"
+          file "$BIN"
+          ldd "$BIN" 2>&1 | grep -qiE "not a dynamic executable|statically linked"
+
+      - name: Run Rust test suite
+        working-directory: rust
+        run: cargo test --release --locked --target x86_64-unknown-linux-musl
+
+      - name: Smoke test binary CLI
+        run: |
+          BIN="rust/target/x86_64-unknown-linux-musl/release/smartcrop"
+          "$BIN" --version
+          "$BIN" --help
+
+      - name: Stage binary and portable relative-path SHA-256 checksum
+        run: |
+          set -euo pipefail
+          mkdir -p dist-bin
+          cp "rust/target/x86_64-unknown-linux-musl/release/smartcrop" "dist-bin/smartcrop-linux-x86_64"
+          chmod 0755 "dist-bin/smartcrop-linux-x86_64"
+          (
+            cd dist-bin
+            sha256sum "smartcrop-linux-x86_64" > "smartcrop-linux-x86_64.sha256"
+          )
+          cat "dist-bin/smartcrop-linux-x86_64.sha256"
+
+      - name: Upload Linux x86_64 artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: smartcrop-linux-x86_64
+          path: dist-bin/*
+          retention-days: 7
+
+  test-php:
+    name: Test PHP ProcessWire Module
+    needs: [detect-changes, build-linux]
+    if: |
+      always() &&
+      needs.detect-changes.result == 'success' &&
+      (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Download freshly compiled Linux x86_64 binary
+        if: needs.build-linux.result == 'success'
+        uses: actions/download-artifact@v7
+        with:
+          name: smartcrop-linux-x86_64
+          path: tmp-test-bin
+
+      - name: Download Linux x86_64 binary from latest GitHub Release
+        if: needs.build-linux.result == 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREV_RELEASE_TAG: ${{ needs.detect-changes.outputs.prev_release_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p tmp-test-bin
+          gh release download "$PREV_RELEASE_TAG" \
+            -p "smartcrop-linux-x86_64" \
+            -p "smartcrop-linux-x86_64.sha256" \
+            -D tmp-test-bin \
+            --clobber
+
+      - name: Verify Linux x86_64 binary for integration tests
+        run: |
+          set -euo pipefail
+          (
+            cd tmp-test-bin
+            sha256sum -c smartcrop-linux-x86_64.sha256
+          )
+          chmod 0755 tmp-test-bin/smartcrop-linux-x86_64
+          tmp-test-bin/smartcrop-linux-x86_64 --version
+
+      - name: Setup PHP 8.2 with GD & EXIF
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+          extensions: gd, exif, json
+
+      - name: Lint PHP module and test files
+        run: |
+          php -l ImageSmartCrop.info.php
+          php -l SmartCropRunner.php
+          php -l ImageSmartCrop.module.php
+          php -l ImageSmartCropConfig.php
+          php -l tests/php/run_tests.php
+          php -l tests/php/test_module_hooks.php
+          php -l tests/php/test_module_config.php
+
+      - name: Run PHP functional & integration tests against Linux binary
+        run: |
+          php tests/php/run_tests.php tmp-test-bin/smartcrop-linux-x86_64
+          php tests/php/test_module_hooks.php tmp-test-bin/smartcrop-linux-x86_64
+          php tests/php/test_module_config.php
+
+      - name: Run CI script & archive export self-tests
+        run: bash tests/ci/test_ci_scripts.sh
+
+  build-release-targets:
+    name: Build ${{ matrix.artifact }}
+    needs: [detect-changes, build-linux, test-php]
+    if: |
+      always() &&
+      needs.detect-changes.result == 'success' &&
+      needs.detect-changes.outputs.should_release == 'true' &&
+      needs.detect-changes.outputs.needs_rust_build == 'true' &&
+      needs.build-linux.result == 'success' &&
+      needs.test-php.result == 'success'
     # >>> RUST-BUILD-CONFIG-START
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-            artifact: smartcrop-linux-x86_64
-            use_musl: true
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             artifact: smartcrop-linux-aarch64
@@ -185,13 +416,18 @@ jobs:
           path: dist-bin/*
           retention-days: 7
 
-  test-php:
-    name: Test PHP ProcessWire Module
-    needs: [detect-changes, build-rust]
+  release:
+    name: Publish GitHub Release
+    needs: [detect-changes, build-linux, test-php, build-release-targets]
+    permissions:
+      contents: write
     if: |
       always() &&
       needs.detect-changes.result == 'success' &&
-      (needs.build-rust.result == 'success' || needs.build-rust.result == 'skipped')
+      needs.detect-changes.outputs.should_release == 'true' &&
+      needs.test-php.result == 'success' &&
+      (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') &&
+      (needs.build-release-targets.result == 'success' || needs.build-release-targets.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -199,150 +435,55 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Download freshly compiled Linux x86_64 binary
-        if: needs.build-rust.result == 'success'
-        uses: actions/download-artifact@v7
-        with:
-          name: smartcrop-linux-x86_64
-          path: tmp-test-bin
-
-      - name: Select and verify Linux x86_64 binary for integration tests
-        id: select_bin
+      - name: Guard against concurrent tag creation on main
+        id: guard
         env:
-          RUST_BUILT: ${{ needs.build-rust.result == 'success' }}
+          GITHUB_REF_FULL: ${{ github.ref }}
+          RELEASE_TAG: ${{ needs.detect-changes.outputs.release_tag }}
         run: |
           set -euo pipefail
-          if [[ "$RUST_BUILT" == "true" ]]; then
-            BIN_DIR="tmp-test-bin"
-          else
-            BIN_DIR="bin"
+          SKIP_PUBLISH="false"
+          if [[ "$GITHUB_REF_FULL" == "refs/heads/main" ]]; then
+            if git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+              echo "Tag ${RELEASE_TAG} already exists on origin; skipping duplicate release publish."
+              SKIP_PUBLISH="true"
+            fi
           fi
+          echo "skip_publish=${SKIP_PUBLISH}" >> "$GITHUB_OUTPUT"
 
-          (
-            cd "$BIN_DIR"
-            sha256sum -c smartcrop-linux-x86_64.sha256
-          )
-          chmod 0755 "${BIN_DIR}/smartcrop-linux-x86_64"
-          echo "bin_path=${BIN_DIR}/smartcrop-linux-x86_64" >> "$GITHUB_OUTPUT"
-          echo "Testing PHP module against: ${BIN_DIR}/smartcrop-linux-x86_64"
-
-      - name: Setup PHP 8.2 with GD & EXIF
-        uses: shivammathur/setup-php@v2
-        with:
-          php-version: "8.2"
-          extensions: gd, exif, json
-
-      - name: Lint PHP module and test files
-        run: |
-          php -l ImageSmartCrop.info.php
-          php -l SmartCropRunner.php
-          php -l ImageSmartCrop.module.php
-          php -l ImageSmartCropConfig.php
-          php -l tests/php/run_tests.php
-          php -l tests/php/test_module_hooks.php
-          php -l tests/php/test_module_config.php
-
-      - name: Run PHP functional & integration tests against Linux binary
-        env:
-          SMARTCROP_BIN: ${{ steps.select_bin.outputs.bin_path }}
-        run: |
-          php tests/php/run_tests.php "$SMARTCROP_BIN"
-          php tests/php/test_module_hooks.php "$SMARTCROP_BIN"
-          php tests/php/test_module_config.php
-
-      - name: Run CI script & archive export self-tests
-        run: bash tests/ci/test_ci_scripts.sh
-
-  commit-binaries:
-    name: Commit Verified Prebuilt Binaries to main
-    needs: [detect-changes, build-rust, test-php]
-    permissions:
-      contents: write
-    if: |
-      always() &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      github.ref == 'refs/heads/main' &&
-      github.actor != 'github-actions[bot]' &&
-      needs.detect-changes.result == 'success' &&
-      needs.build-rust.result == 'success' &&
-      needs.test-php.result == 'success'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout main branch
-        uses: actions/checkout@v6
-        with:
-          ref: main
-          fetch-depth: 1
-          persist-credentials: true
-
-      - name: Download all 4 compiled platform binaries
+      - name: Download freshly compiled binaries (all 4 platforms)
+        if: steps.guard.outputs.skip_publish != 'true' && needs.detect-changes.outputs.needs_rust_build == 'true'
         uses: actions/download-artifact@v7
         with:
           pattern: smartcrop-*
-          path: staged-bin
+          path: release-bin
           merge-multiple: true
 
-      - name: Verify downloaded artifacts
-        run: |
-          set -euo pipefail
-          bash .github/scripts/verify-binaries.sh staged-bin
-          chmod 0755 \
-            staged-bin/smartcrop-linux-x86_64 \
-            staged-bin/smartcrop-linux-aarch64 \
-            staged-bin/smartcrop-macos-x86_64 \
-            staged-bin/smartcrop-macos-aarch64
-
-      - name: Safely commit and push verified binaries to main
+      - name: Stage and verify all 4 release binaries + build-manifest.json
+        if: steps.guard.outputs.skip_publish != 'true'
         env:
-          BUILT_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          NEEDS_RUST_BUILD: ${{ needs.detect-changes.outputs.needs_rust_build }}
+          PREV_RELEASE_TAG: ${{ needs.detect-changes.outputs.prev_release_tag }}
           SOURCE_FP: ${{ needs.detect-changes.outputs.source_fingerprint }}
           TEST_FP: ${{ needs.detect-changes.outputs.test_fingerprint }}
-          BINARIES_NEED_COMMIT: ${{ needs.detect-changes.outputs.binaries_need_commit }}
+          BUILT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          mkdir -p release-bin
 
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [[ "$NEEDS_RUST_BUILD" == "true" ]]; then
+            echo "Verifying freshly built binaries for all 4 platforms..."
+            bash .github/scripts/verify-binaries.sh release-bin
+            chmod 0755 \
+              release-bin/smartcrop-linux-x86_64 \
+              release-bin/smartcrop-linux-aarch64 \
+              release-bin/smartcrop-macos-x86_64 \
+              release-bin/smartcrop-macos-aarch64
 
-          SHORT_SHA="${BUILT_SHA:0:7}"
-          BIN_VERSION="$(staged-bin/smartcrop-linux-x86_64 --version | head -n 1 | tr -d '\r')"
-          ARTIFACTS=(
-            "smartcrop-linux-x86_64"
-            "smartcrop-linux-aarch64"
-            "smartcrop-macos-x86_64"
-            "smartcrop-macos-aarch64"
-          )
+            BIN_VERSION="$(release-bin/smartcrop-linux-x86_64 --version | head -n 1 | tr -d '\r')"
 
-          for attempt in 1 2 3; do
-            echo "Syncing with origin/main (attempt ${attempt}/3)..."
-            git fetch origin main
-            git checkout -B main origin/main
-
-            # Guard against publishing stale binaries if newer Rust changes landed on main.
-            LATEST_FP="$(bash .github/scripts/rust-fingerprint.sh --source)"
-            if [[ "$LATEST_FP" != "$SOURCE_FP" ]]; then
-              echo "Skipping binary commit: origin/main has newer Rust source fingerprint (${LATEST_FP:0:12} != ${SOURCE_FP:0:12})."
-              {
-                echo "### Binary Commit Skipped (Stale Source Guard)"
-                echo "Newer Rust-relevant changes landed on \`main\` while this build was running. No stale binaries were pushed."
-              } >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-
-            APPLY_BINARIES="$BINARIES_NEED_COMMIT"
-            if [[ "$APPLY_BINARIES" != "true" ]] && ! bash .github/scripts/verify-binaries.sh bin >/dev/null 2>&1; then
-              APPLY_BINARIES="true"
-            fi
-
-            if [[ "$APPLY_BINARIES" == "true" ]]; then
-              for art in "${ARTIFACTS[@]}"; do
-                cp "staged-bin/${art}" "bin/${art}"
-                cp "staged-bin/${art}.sha256" "bin/${art}.sha256"
-                chmod 0755 "bin/${art}"
-              done
-            fi
-
-            python3 - bin "$SOURCE_FP" "$TEST_FP" "$BUILT_SHA" "$BIN_VERSION" > .github/build-manifest.json <<'PY'
+            python3 - release-bin "$SOURCE_FP" "$TEST_FP" "$BUILT_SHA" "$BIN_VERSION" > release-bin/build-manifest.json <<'PY'
           import hashlib
           import json
           import os
@@ -379,110 +520,41 @@ jobs:
           }
           print(json.dumps(manifest, indent=2, sort_keys=False))
           PY
-
-            # Final atomic verification on working tree before staging anything.
-            bash .github/scripts/verify-binaries.sh bin \
-              --manifest .github/build-manifest.json \
-              --expected-fingerprint "$SOURCE_FP" \
-              --check-executable
-
-            git add .github/build-manifest.json
-            if [[ "$APPLY_BINARIES" == "true" ]]; then
-              for art in "${ARTIFACTS[@]}"; do
-                git add "bin/${art}" "bin/${art}.sha256"
-                git update-index --chmod=+x "bin/${art}"
-              done
-            fi
-
-            if git diff --cached --quiet; then
-              echo "No binary or manifest changes detected; skipping empty commit."
-              {
-                echo "### Binary Commit Skipped"
-                echo "Prebuilt binaries and manifest in \`main\` are already identical; no commit was created."
-              } >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-
-            if [[ "$APPLY_BINARIES" == "true" ]]; then
-              COMMIT_MSG="chore(bin): update prebuilt smartcrop binaries (${SHORT_SHA})"
-            else
-              COMMIT_MSG="chore(ci): update verified Rust test fingerprint (${SHORT_SHA})"
-            fi
-
-            git commit -m "$COMMIT_MSG"
-
-            if git push origin HEAD:main; then
-              echo "Successfully pushed updated binaries/manifest to main."
-              {
-                echo "### Prebuilt Binaries Committed"
-                echo "- **Commit:** \`${COMMIT_MSG}\`"
-                echo "- **Source fingerprint:** \`${SOURCE_FP}\`"
-              } >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-
-            echo "Push rejected due to concurrent update on main; retrying..."
-            git reset --hard origin/main
-          done
-
-          echo "ERROR: Failed to push binaries to main after 3 attempts due to concurrent pushes." >&2
-          exit 1
-
-  release:
-    name: Package Release Assets
-    needs: [detect-changes, build-rust, test-php]
-    permissions:
-      contents: write
-    if: |
-      always() &&
-      startsWith(github.ref, 'refs/tags/v') &&
-      needs.detect-changes.result == 'success' &&
-      (needs.build-rust.result == 'success' || needs.build-rust.result == 'skipped') &&
-      needs.test-php.result == 'success'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout tag
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 1
-
-      - name: Download freshly compiled binaries (only when tag required rebuild)
-        if: needs.build-rust.result == 'success'
-        uses: actions/download-artifact@v7
-        with:
-          pattern: smartcrop-*
-          path: release-bin
-          merge-multiple: true
-
-      - name: Stage and verify release binaries for tag
-        env:
-          RUST_BUILT: ${{ needs.build-rust.result == 'success' }}
-          SOURCE_FP: ${{ needs.detect-changes.outputs.source_fingerprint }}
-        run: |
-          set -euo pipefail
-          mkdir -p release-bin
-
-          if [[ "$RUST_BUILT" == "true" ]]; then
-            echo "Using freshly compiled binaries built from tag ${GITHUB_REF_NAME}."
-            bash .github/scripts/verify-binaries.sh release-bin
           else
-            echo "Reusing verified prebuilt binaries committed in tag ${GITHUB_REF_NAME}."
-            for art in smartcrop-linux-x86_64 smartcrop-linux-aarch64 smartcrop-macos-x86_64 smartcrop-macos-aarch64; do
-              cp "bin/${art}" "release-bin/${art}"
-              cp "bin/${art}.sha256" "release-bin/${art}.sha256"
-            done
-            bash .github/scripts/verify-binaries.sh release-bin \
-              --manifest .github/build-manifest.json \
-              --expected-fingerprint "$SOURCE_FP"
+            echo "Reusing verified binaries from previous release ${PREV_RELEASE_TAG}..."
+            gh release download "$PREV_RELEASE_TAG" \
+              -p "smartcrop-*" \
+              -p "build-manifest.json" \
+              -D release-bin \
+              --clobber
+
+            chmod 0755 \
+              release-bin/smartcrop-linux-x86_64 \
+              release-bin/smartcrop-linux-aarch64 \
+              release-bin/smartcrop-macos-x86_64 \
+              release-bin/smartcrop-macos-aarch64
+
+            # Preserve original built_from_commit/artifacts while recording verified test_fingerprint.
+            python3 - release-bin/build-manifest.json "$TEST_FP" <<'PY'
+          import json
+          import sys
+
+          path, test_fp = sys.argv[1:3]
+          data = json.load(open(path, "r", encoding="utf-8"))
+          data["test_fingerprint"] = test_fp
+          with open(path, "w", encoding="utf-8") as fh:
+              json.dump(data, fh, indent=2, sort_keys=False)
+              fh.write("\n")
+          PY
           fi
 
-          chmod 0755 \
-            release-bin/smartcrop-linux-x86_64 \
-            release-bin/smartcrop-linux-aarch64 \
-            release-bin/smartcrop-macos-x86_64 \
-            release-bin/smartcrop-macos-aarch64
+          bash .github/scripts/verify-binaries.sh release-bin \
+            --manifest release-bin/build-manifest.json \
+            --expected-fingerprint "$SOURCE_FP" \
+            --check-executable
 
       - name: Build complete installable ProcessWire module archive (ImageSmartCrop-module.zip)
+        if: steps.guard.outputs.skip_publish != 'true'
         run: |
           set -euo pipefail
           rm -rf release-stage ImageSmartCrop-module.zip ImageSmartCrop-module.zip.sha256
@@ -491,7 +563,7 @@ jobs:
           # Export clean ProcessWire module tree honoring .gitattributes export-ignore rules.
           git archive --format=tar --prefix=ImageSmartCrop/ HEAD | tar -x -C release-stage
 
-          # Inject the verified binaries + portable checksums matching this exact tag.
+          # Inject all 4 verified binaries + portable checksums into ImageSmartCrop/bin/.
           mkdir -p release-stage/ImageSmartCrop/bin
           for art in smartcrop-linux-x86_64 smartcrop-linux-aarch64 smartcrop-macos-x86_64 smartcrop-macos-aarch64; do
             cp "release-bin/${art}" "release-stage/ImageSmartCrop/bin/${art}"
@@ -535,8 +607,13 @@ jobs:
           unzip -l ImageSmartCrop-module.zip
 
       - name: Publish GitHub Release
+        if: steps.guard.outputs.skip_publish != 'true'
         uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ needs.detect-changes.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: ImageSmartCrop ${{ needs.detect-changes.outputs.release_tag }}
+          generate_release_notes: true
           files: |
             ImageSmartCrop-module.zip
             ImageSmartCrop-module.zip.sha256

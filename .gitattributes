@@ -1,10 +1,9 @@
 # Exclude development, Rust source, test, and CI files not needed for ProcessWire module
-# installation from GitHub ZIP / git archive exports.
-# ProcessWire's "Add Module From URL" installer honors these rules automatically.
+# archives exported via git archive (used during GitHub Release packaging).
 #
-# Note: Prebuilt binaries (bin/smartcrop-*), their SHA-256 checksums, bin/.htaccess,
-# bin/README.md, README.md, and all required license files (LICENSES/MIT, LICENSES/AGPL-3.0,
-# LICENSES/THIRD-PARTY-NOTICES.md) are intentionally INCLUDED in exported archives.
+# Note: ProcessWire module files, API.md, README.md, bin/.htaccess, bin/README.md,
+# and LICENSES/* are included; prebuilt binaries (bin/smartcrop-*) are injected into
+# ImageSmartCrop-module.zip during GitHub Release builds.
 
 /rust export-ignore
 /tests export-ignore
@@ -23,11 +22,5 @@
 /vite.config.ts export-ignore
 /.env.example export-ignore
 
-# Treat prebuilt executables strictly as binary files (prevent line-ending corruption)
-# while keeping portable SHA-256 checksum files as LF text.
-bin/smartcrop-linux-x86_64 binary
-bin/smartcrop-linux-aarch64 binary
-bin/smartcrop-macos-x86_64 binary
-bin/smartcrop-macos-aarch64 binary
-bin/*.sha256 text eol=lf
+# Keep shell scripts as LF text
 .github/scripts/*.sh text eol=lf

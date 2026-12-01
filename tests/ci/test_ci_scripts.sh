@@ -63,10 +63,19 @@ assert_fail() {
 }
 
 # ---------------------------------------------------------------------------
-# 1. Bash syntax check on CI helper scripts
+# 1. Bash syntax check on CI helper scripts & module version extraction
 # ---------------------------------------------------------------------------
 assert_ok "rust-fingerprint.sh valid bash syntax" bash -n "${REPO_ROOT}/.github/scripts/rust-fingerprint.sh"
 assert_ok "verify-binaries.sh valid bash syntax" bash -n "${REPO_ROOT}/.github/scripts/verify-binaries.sh"
+assert_ok "read-version.sh valid bash syntax" bash -n "${REPO_ROOT}/.github/scripts/read-version.sh"
+
+MOD_VER="$(bash "${REPO_ROOT}/.github/scripts/read-version.sh" --root "$REPO_ROOT")"
+assert_ok "read-version.sh returns valid semver (${MOD_VER})" test -n "$MOD_VER"
+if [[ "$MOD_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+  pass
+else
+  fail "read-version.sh output is not a valid semver: '${MOD_VER}'"
+fi
 
 # ---------------------------------------------------------------------------
 # 2. Deterministic change detection tests (rust-fingerprint.sh)
@@ -79,6 +88,7 @@ mkdir -p "${MOCK_REPO}/.github/workflows" "${MOCK_REPO}/.github/scripts" "${MOCK
 cp "${REPO_ROOT}/.github/workflows/build.yml" "${MOCK_REPO}/.github/workflows/build.yml"
 cp "${REPO_ROOT}/.github/scripts/rust-fingerprint.sh" "${MOCK_REPO}/.github/scripts/rust-fingerprint.sh"
 cp "${REPO_ROOT}/.github/scripts/verify-binaries.sh" "${MOCK_REPO}/.github/scripts/verify-binaries.sh"
+cp "${REPO_ROOT}/.github/scripts/read-version.sh" "${MOCK_REPO}/.github/scripts/read-version.sh"
 cp "${REPO_ROOT}/ImageSmartCrop.info.php" "${MOCK_REPO}/"
 cp "${REPO_ROOT}/ImageSmartCrop.module.php" "${MOCK_REPO}/"
 cp "${REPO_ROOT}/ImageSmartCropConfig.php" "${MOCK_REPO}/"
@@ -113,7 +123,7 @@ echo "# unrelated workflow comment" >> "${MOCK_REPO}/.github/workflows/build.yml
 
 AFTER_NON_RUST_FP="$(bash "${MOCK_REPO}/.github/scripts/rust-fingerprint.sh" --source --root "$MOCK_REPO")"
 AFTER_NON_RUST_TEST_FP="$(bash "${MOCK_REPO}/.github/scripts/rust-fingerprint.sh" --tests --root "$MOCK_REPO")"
-assert_eq "$BASE_FP" "$AFTER_NON_RUST_FP" "PHP, PHP-test, README, docs, license, and non-Rust workflow edits do NOT change source_fingerprint"
+assert_eq "$BASE_FP" "$AFTER_NON_RUST_FP" "PHP, PHP-test, README, API.md, docs, license, and non-Rust workflow edits do NOT change source_fingerprint"
 assert_eq "$BASE_TEST_FP" "$AFTER_NON_RUST_TEST_FP" "non-Rust edits do NOT change test_fingerprint"
 
 # Rust test-only edit changes test_fingerprint WITHOUT changing source_fingerprint
@@ -144,7 +154,7 @@ FP_LOCK="$(bash "${MOCK_REPO}/.github/scripts/rust-fingerprint.sh" --source --ro
 assert_neq "$BASE_FP" "$FP_LOCK" "rust/Cargo.lock edit changes source_fingerprint"
 mv "${TMP_BASE}/Cargo.lock.bak" "${MOCK_REPO}/rust/Cargo.lock"
 
-# Adding rust/build.rs, rust/.cargo/config.toml, rust-toolchain.toml, or embedded resource DOES change source_fingerprint
+# Adding rust/build.rs, rust/.cargo/config.toml, rust-toolchain.toml DOES change source_fingerprint
 echo 'fn main() {}' > "${MOCK_REPO}/rust/build.rs"
 assert_neq "$BASE_FP" "$(bash "${MOCK_REPO}/.github/scripts/rust-fingerprint.sh" --source --root "$MOCK_REPO")" "adding rust/build.rs changes source_fingerprint"
 rm "${MOCK_REPO}/rust/build.rs"
@@ -238,8 +248,9 @@ rm "${BIN_TEST_DIR}/smartcrop-macos-x86_64"
 mv "${TMP_BASE}/macx64.real" "${BIN_TEST_DIR}/smartcrop-macos-x86_64"
 
 # ---------------------------------------------------------------------------
-# 4. .gitattributes & git archive ProcessWire module ZIP export verification
+# 4. .gitignore, .gitattributes & release archive packaging verification
 # ---------------------------------------------------------------------------
+# Copy dummy binaries into mock repo bin/ to confirm .gitignore prevents tracking them!
 for art in "${ARTIFACTS[@]}"; do
   cp "${BIN_TEST_DIR}/${art}" "${MOCK_REPO}/bin/${art}"
   cp "${BIN_TEST_DIR}/${art}.sha256" "${MOCK_REPO}/bin/${art}.sha256"
@@ -253,10 +264,48 @@ done
   git config user.email "test@example.com"
   git add .
   git commit -q -m "test archive"
-  git archive --format=zip --prefix=ImageSmartCrop/ -o "${TMP_BASE}/export.zip" HEAD
 )
 
-EXPORT_LIST="$(python3 -c 'import zipfile, sys; print("\n".join(sorted(zipfile.ZipFile(sys.argv[1]).namelist())))' "${TMP_BASE}/export.zip")"
+# Confirm bin/smartcrop-* are ignored by Git while bin/.htaccess & bin/README.md are tracked
+assert_ok ".gitignore ignores bin/smartcrop-linux-x86_64" git -C "$MOCK_REPO" check-ignore -q "bin/smartcrop-linux-x86_64"
+assert_ok ".gitignore ignores bin/smartcrop-linux-x86_64.sha256" git -C "$MOCK_REPO" check-ignore -q "bin/smartcrop-linux-x86_64.sha256"
+assert_fail ".gitignore does NOT ignore bin/.htaccess" git -C "$MOCK_REPO" check-ignore -q "bin/.htaccess"
+assert_fail ".gitignore does NOT ignore bin/README.md" git -C "$MOCK_REPO" check-ignore -q "bin/README.md"
+
+# Stage release ZIP the same way build.yml does: git archive + inject all 4 verified binaries
+RELEASE_STAGE="${TMP_BASE}/release-stage"
+mkdir -p "$RELEASE_STAGE"
+git -C "$MOCK_REPO" archive --format=tar --prefix=ImageSmartCrop/ HEAD | tar -x -C "$RELEASE_STAGE"
+
+# Confirm raw git archive does NOT contain binaries
+if [[ -e "${RELEASE_STAGE}/ImageSmartCrop/bin/smartcrop-linux-x86_64" ]]; then
+  fail "raw git archive unexpectedly contained tracked binary"
+else
+  pass
+fi
+
+# Inject verified release binaries + checksums and verify complete module ZIP
+for art in "${ARTIFACTS[@]}"; do
+  cp "${BIN_TEST_DIR}/${art}" "${RELEASE_STAGE}/ImageSmartCrop/bin/${art}"
+  cp "${BIN_TEST_DIR}/${art}.sha256" "${RELEASE_STAGE}/ImageSmartCrop/bin/${art}.sha256"
+  chmod 0755 "${RELEASE_STAGE}/ImageSmartCrop/bin/${art}"
+done
+
+assert_ok "release stage passes verify-binaries --check-executable" \
+  bash "${REPO_ROOT}/.github/scripts/verify-binaries.sh" "${RELEASE_STAGE}/ImageSmartCrop/bin" --check-executable
+
+python3 - "$RELEASE_STAGE" "${TMP_BASE}/ImageSmartCrop-module.zip" <<'PY'
+import os, sys, zipfile
+stage_dir, out_zip = sys.argv[1:3]
+with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+    for root, _, files in os.walk(stage_dir):
+        for fn in sorted(files):
+            full = os.path.join(root, fn)
+            rel = os.path.relpath(full, stage_dir)
+            zf.write(full, rel)
+PY
+
+EXPORT_LIST="$(python3 -c 'import zipfile, sys; print("\n".join(sorted(zipfile.ZipFile(sys.argv[1]).namelist())))' "${TMP_BASE}/ImageSmartCrop-module.zip")"
 
 for must_have in \
   "ImageSmartCrop/ImageSmartCrop.info.php" \
@@ -281,7 +330,7 @@ for must_have in \
   if printf '%s\n' "$EXPORT_LIST" | grep -qx "$must_have"; then
     pass
   else
-    fail "exported ZIP missing required file: $must_have"
+    fail "release ZIP missing required file: $must_have"
   fi
 done
 
@@ -293,7 +342,7 @@ for must_exclude in \
   "ImageSmartCrop/.gitignore" \
   "ImageSmartCrop/.gitattributes"; do
   if printf '%s\n' "$EXPORT_LIST" | grep -q "^${must_exclude}"; then
-    fail "exported ZIP unexpectedly included excluded path: $must_exclude"
+    fail "release ZIP unexpectedly included excluded path: $must_exclude"
   else
     pass
   fi
@@ -302,17 +351,21 @@ done
 # ---------------------------------------------------------------------------
 # 5. Workflow security & structure invariants check
 # ---------------------------------------------------------------------------
-python3 - "${REPO_ROOT}/.github/workflows/build.yml" <<'PY'
-import re, sys
+python3 - "${REPO_ROOT}/.github/workflows/build.yml" "${REPO_ROOT}" <<'PY'
+import os, re, sys
 txt = open(sys.argv[1], "r", encoding="utf-8").read()
+repo_root = sys.argv[2]
 
 checks = [
     ("no pull_request_target", "pull_request_target" not in txt),
     ("top-level read-only permissions", re.search(r"(?m)^permissions:\n  contents: read$", txt) is not None),
+    ("contents: write appears ONLY in release job", len(re.findall(r"contents:\s*write", txt)) == 1),
+    ("no commit-binaries job", "commit-binaries" not in txt),
+    ("no git push in workflow", "git push" not in txt),
+    ("no .github/build-manifest.json tracked in repo", not os.path.exists(os.path.join(repo_root, ".github/build-manifest.json"))),
     ("has RUST-BUILD-CONFIG markers", "# >>> RUST-BUILD-CONFIG-START" in txt and "# <<< RUST-BUILD-CONFIG-END" in txt),
-    ("commit-binaries guards refs/heads/main", "github.ref == 'refs/heads/main'" in txt),
-    ("commit-binaries excludes bot actor", "github.actor != 'github-actions[bot]'" in txt),
-    ("test-php handles skipped build-rust", "needs.build-rust.result == 'skipped'" in txt),
+    ("reads module version via read-version.sh", "read-version.sh" in txt),
+    ("test-php handles skipped build-linux via latest release", "needs.build-linux.result == 'skipped'" in txt and "gh release download" in txt),
     ("workflow_dispatch force_rebuild input present", "force_rebuild:" in txt),
     ("no deprecated macos-14 or macos-13 runners", "macos-14" not in txt and "macos-13" not in txt),
     ("no Node 20 checkout@v4 or artifact@v4", "checkout@v4" not in txt and "artifact@v4" not in txt),

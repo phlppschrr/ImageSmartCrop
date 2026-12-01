@@ -1,6 +1,14 @@
 # Prebuilt `smartcrop` Binaries
 
-This directory contains the prebuilt, verified `smartcrop` CLI binaries and portable SHA-256 checksums for all supported platforms. `ImageSmartCrop` automatically detects the server's operating system and CPU architecture and selects the matching binary at runtime:
+Prebuilt, verified `smartcrop` CLI binaries and portable SHA-256 checksums for all four supported platforms are bundled in this directory inside every **GitHub Release** (`ImageSmartCrop-module.zip`), and are intentionally gitignored (`bin/smartcrop-*`) in the source repository.
+
+Install the complete module archive (including all four platform binaries for seamless macOS-to-Linux workflows) from:
+
+```text
+https://github.com/phlppschrr/ImageSmartCrop/releases/latest/download/ImageSmartCrop-module.zip
+```
+
+`ImageSmartCrop` automatically detects the server's operating system and CPU architecture and selects the matching binary at runtime:
 
 | Platform | Binary Filename | Checksum File | Linking |
 |---|---|---|---|

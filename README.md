@@ -4,7 +4,7 @@
 
 `ImageSmartCrop` transparently calculates aesthetically strong crop rectangles whenever ProcessWire resizes an image to a target aspect ratio and no manual ProcessWire focus point or explicit cropping directive has been set.
 
-- **Ready to install directly from GitHub** — prebuilt, statically linked (Linux) and native (macOS) `smartcrop` binaries for all four supported platforms are bundled in `bin/`. No Rust toolchain or manual binary download is required.
+- **Ready to install directly from GitHub Releases** — the release archive (`ImageSmartCrop-module.zip`) bundles prebuilt, statically linked (Linux) and native (macOS) `smartcrop` binaries for all four supported platforms in `bin/`, so macOS-to-Linux dev/deploy workflows work seamlessly with no Rust toolchain or manual binary download required.
 - **100% local & offline on the web server** — no external APIs, no runtime downloads, no cloud services, no daemon processes, no Python, no ONNX Runtime, and no GPU required.
 - **Drop-in ProcessWire integration** — existing templates (`$image->size(800, 600)`) work unchanged while ProcessWire's native GD / IMagick engines handle all cropping, resizing, sharpening, encoding, WebP generation, and variation caching.
 - **Analyze once, crop anywhere** — runs Zensally `CropAnalyzerV2` (YuNet + 5-point landmarks, MicroSalNet v3 saliency, MediaPipe Selfie Segmentation, structural energy, horizon profile) once per image, persists native full-resolution (`64×48`) Zensally `CropMetadata` JSON, and solves any number of aspect ratios or solver configurations in milliseconds without re-running neural inference.
@@ -41,11 +41,11 @@ Zensally CropAnalyzerV2 (64×48 native CropMetadata JSON)
 
 ## Repository Structure
 
-ProcessWire module files and prebuilt platform binaries live directly at the repository root so the module can be installed directly from GitHub via ProcessWire's native Module Installer. Non-ProcessWire development files (`rust/`, `tests/`, `docs/`, `.github/`, etc.) are excluded automatically from GitHub ZIP exports and Release archives via `.gitattributes` (`export-ignore`).
+ProcessWire module files live directly at the repository root, while prebuilt platform binaries are distributed exclusively via **GitHub Releases** (`ImageSmartCrop-module.zip`) rather than committed to Git. Development files (`rust/`, `tests/`, `docs/`, `.github/`, etc.) are excluded from release archives via `.gitattributes` (`export-ignore`).
 
 ```text
 ImageSmartCrop/
-├── ImageSmartCrop.info.php            # ProcessWire module metadata
+├── ImageSmartCrop.info.php            # ProcessWire module metadata & release version source
 ├── ImageSmartCrop.module.php          # Native Pageimage::size & lifecycle hooks
 ├── ImageSmartCropConfig.php           # Native ProcessWire ModuleConfig UI
 ├── SmartCropRunner.php                # Safe proc_open() runner, auto-chmod, metadata cache, validation
@@ -53,24 +53,17 @@ ImageSmartCrop/
 ├── bin/
 │   ├── .htaccess                      # Blocks direct HTTP downloads on Apache
 │   ├── README.md                      # Platform binary matrix & checksum verification
-│   ├── smartcrop-linux-x86_64         # Linux x86-64 static musl binary
-│   ├── smartcrop-linux-x86_64.sha256
-│   ├── smartcrop-linux-aarch64        # Linux ARM64 static musl binary
-│   ├── smartcrop-linux-aarch64.sha256
-│   ├── smartcrop-macos-x86_64         # macOS Intel binary
-│   ├── smartcrop-macos-x86_64.sha256
-│   ├── smartcrop-macos-aarch64        # macOS Apple Silicon binary
-│   └── smartcrop-macos-aarch64.sha256
+│   └── (smartcrop-* + .sha256)        # Bundled in GitHub Release ImageSmartCrop-module.zip (gitignored in repo)
 ├── LICENSES/
 │   ├── MIT                            # ProcessWire PHP module license
 │   ├── AGPL-3.0                       # Rust CLI binary license (included in module ZIPs)
 │   └── THIRD-PARTY-NOTICES.md         # Corresponding source offer & third-party model notices
 ├── README.md
-├── .gitattributes                     # Excludes dev/Rust/test/CI files from exported ZIPs
+├── .gitattributes                     # Excludes dev/Rust/test/CI files from release archives
 ├── rust/                              # (export-ignore) Rust CLI crate (pinned Zensally)
 ├── tests/                             # (export-ignore) PHP, CI & benchmark test suites
 ├── docs/                              # (export-ignore) Build & CI/CD documentation
-└── .github/                           # (export-ignore) CI workflows, verification scripts & manifest
+└── .github/                           # (export-ignore) CI/CD workflows & verification scripts
 ```
 
 ---
@@ -81,7 +74,7 @@ ImageSmartCrop/
 
 - ProcessWire `>= 3.0.180`
 - PHP `>= 8.0` with `proc_open()` enabled and GD or IMagick
-- Supported server platforms (all four binaries are bundled in `bin/`):
+- Supported server platforms (all four binaries are bundled in `bin/` inside `ImageSmartCrop-module.zip`):
   - **Linux x86-64** (`smartcrop-linux-x86_64`, statically linked musl — no glibc version dependency)
   - **Linux ARM64** (`smartcrop-linux-aarch64`, statically linked musl)
   - **macOS Apple Silicon** (`smartcrop-macos-aarch64`)
@@ -90,10 +83,12 @@ ImageSmartCrop/
 ### Direct Installation (3 Steps)
 
 1. **Install the module**:
-   - In ProcessWire Admin, go to **Modules → New → Add Module From URL** and install using either:
-     - the latest versioned release archive (`ImageSmartCrop-module.zip` from [GitHub Releases](https://github.com/phlppschrr/ImageSmartCrop/releases)), or
-     - the GitHub branch ZIP URL (`https://github.com/phlppschrr/ImageSmartCrop/archive/refs/heads/main.zip`),
-   - or download and unpack the archive into `site/modules/ImageSmartCrop/`, then run **Modules → Refresh → Install `ImageSmartCrop`**.
+   - In ProcessWire Admin, go to **Modules → New → Add Module From URL** and enter the stable latest release URL:
+     ```text
+     https://github.com/phlppschrr/ImageSmartCrop/releases/latest/download/ImageSmartCrop-module.zip
+     ```
+   - Or download `ImageSmartCrop-module.zip` from a specific version on [GitHub Releases](https://github.com/phlppschrr/ImageSmartCrop/releases), unpack it into `site/modules/ImageSmartCrop/`, and run **Modules → Refresh → Install `ImageSmartCrop`**.
+   - *(Note: Install from the Release ZIP rather than a raw Git branch archive, as prebuilt `smartcrop-*` binaries are distributed exclusively through GitHub Releases to keep the Git repository lightweight.)*
 2. **Open Module Configuration**:
    - Open `ImageSmartCrop` settings in ProcessWire Admin.
    - The module automatically detects your OS and CPU architecture, selects the matching binary from `bin/`, and safely restores execute permissions (`chmod 755` / preserving restrictive group/other read masks) if PHP's ZIP extractor stripped them.
@@ -228,14 +223,17 @@ Maximal-only fields are automatically hidden in the ProcessWire admin UI unless 
 
 ---
 
-## CI/CD, Automated Binary Distribution & Releases
+## CI/CD & Automated GitHub Releases
 
-GitHub Actions (`.github/workflows/build.yml`) automates cross-platform builds, testing, binary commits, and versioned releases without unnecessary Rust recompilation:
+GitHub Actions (`.github/workflows/build.yml`) runs change-aware CI tests and publishes complete, ready-to-install ProcessWire release archives without ever committing large binaries to Git:
 
-- **Change-aware Rust builds**: A deterministic SHA-256 fingerprint (`.github/scripts/rust-fingerprint.sh`) covers `rust/Cargo.toml`, `rust/Cargo.lock`, `rust/src/**`, `rust/build.rs`, Cargo/toolchain configs, embedded resources, and the bounded Rust build config block in `.github/workflows/build.yml`. Pure PHP, test, README, documentation, or license changes **skip Rust compilation** and run PHP tests directly against the verified `bin/smartcrop-linux-x86_64` in the repository.
-- **Automatic binary commits on `main`**: Whenever Rust builds run on `main` (source/dependency change, missing/corrupt binary, or manual `force_rebuild`) and all 4 platform builds + Rust tests + PHP integration tests pass, the `commit-binaries` job verifies SHA-256 integrity, checks that `origin/main` has not received newer Rust changes, and atomically commits all 4 binaries + portable `.sha256` files + `.github/build-manifest.json` using the built-in `GITHUB_TOKEN` (which never triggers recursive workflow loops).
-- **Manual force rebuild**: Trigger **Actions → Build, Test & Distribute ImageSmartCrop → Run workflow** with `force_rebuild: true` to recompile all four binaries on demand.
-- **Versioned GitHub Releases (`v*` tags)**: Pushing a tag such as `v1.0.0` reuses the already verified binaries if they match the tag's Rust source fingerprint (no wasted rebuild), or compiles & tests matching binaries if the tag's binaries are stale/missing — without mutating the tag or committing back to `main`. The release publishes a complete, directly installable `ImageSmartCrop-module.zip` (with `ImageSmartCrop/` root directory, PHP files, all 4 binaries + `.sha256` files, `.htaccess`, `README.md`, `LICENSES/MIT`, `LICENSES/AGPL-3.0`, and `LICENSES/THIRD-PARTY-NOTICES.md`) alongside individual platform binaries and checksums.
+- **Fast push & PR checks**: A deterministic SHA-256 fingerprint (`.github/scripts/rust-fingerprint.sh`) covers `rust/Cargo.toml`, `rust/Cargo.lock`, `rust/src/**`, `rust/build.rs`, Cargo/toolchain configs, embedded resources, and the Rust build config blocks in `.github/workflows/build.yml`.
+  - When Rust sources change (or no previous release exists), CI compiles & tests the Linux x86-64 binary (with Cargo caching) and runs the full PHP integration test suite against it.
+  - When only PHP, documentation, or license files change, CI skips Rust compilation and downloads the verified Linux x86-64 binary from the latest GitHub Release to run PHP tests quickly.
+- **Automated versioned releases from `ImageSmartCrop.info.php`**: Bump `'version'` in `ImageSmartCrop.info.php` (for example `'0.2.0'`) and push to `main` (or push a `v*` tag manually). Once tests pass, if tag `v<version>` does not exist yet:
+  - CI builds & tests all four platform binaries (`linux-x86_64`, `linux-aarch64`, `macos-x86_64`, `macos-aarch64`) when the Rust source fingerprint differs from the previous release (or `force_rebuild: true` is used), or reuses the verified binaries from the previous release for PHP-only releases.
+  - CI packages `ImageSmartCrop-module.zip` (with `ImageSmartCrop/` root directory, PHP files, all 4 verified executable binaries + `.sha256` files, `bin/.htaccess`, `bin/README.md`, `README.md`, `API.md`, and `LICENSES/`) and publishes it on GitHub Releases alongside individual platform binaries, checksums, and `build-manifest.json`.
+- **Manual force rebuild**: Trigger **Actions → Build, Test & Release ImageSmartCrop → Run workflow** with `force_rebuild: true` to force recompiling Rust binaries on demand.
 
 See [`docs/BUILD.md`](docs/BUILD.md) for full CI/CD architecture details and optional manual native/cross-compilation instructions.
 

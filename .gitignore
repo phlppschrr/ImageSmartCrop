@@ -19,8 +19,9 @@ ImageSmartCrop-module.zip.sha256
 *.crop.json
 !tests/fixtures/*.crop.json
 
-# Prebuilt release binaries and portable checksums in bin/ are tracked in Git
-# so ProcessWire can install the module directly from GitHub.
-# Ignore temporary downloads or partial files inside bin/.
+# Prebuilt smartcrop binaries and checksums are distributed exclusively via
+# GitHub Releases (ImageSmartCrop-module.zip) and are not tracked in Git.
+# Keep bin/.htaccess and bin/README.md tracked.
+bin/smartcrop-*
 bin/*.tmp
 bin/*.part
