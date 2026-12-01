@@ -8,12 +8,19 @@ rust/target/
 .env.local
 .DS_Store
 
-# Test output / temporary files
+# Test output / temporary CI and local staging directories
 tests/tmp/
+staged-bin/
+release-bin/
+release-stage/
+tmp-test-bin/
+ImageSmartCrop-module.zip
+ImageSmartCrop-module.zip.sha256
 *.crop.json
 !tests/fixtures/*.crop.json
 
-# Built local binaries (release binaries are distributed via GitHub Releases)
-bin/smartcrop-*
-!bin/.htaccess
-!bin/README.md
+# Prebuilt release binaries and portable checksums in bin/ are tracked in Git
+# so ProcessWire can install the module directly from GitHub.
+# Ignore temporary downloads or partial files inside bin/.
+bin/*.tmp
+bin/*.part

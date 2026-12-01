@@ -329,6 +329,17 @@ class ImageSmartCrop extends WireData implements Module, ConfigurableModule {
 	}
 
 	/**
+	 * Best-effort permission normalization for the matching bundled binary on module install.
+	 * Never blocks installation; falls back cleanly to native ProcessWire cropping if unavailable.
+	 */
+	public function ___install(): void {
+		$status = $this->resolveBinary(false);
+		if(!$status['available'] && !empty($status['error'])) {
+			$this->logError('Install check: ' . $status['error']);
+		}
+	}
+
+	/**
 	 * Clean up cached metadata on module uninstall.
 	 */
 	public function ___uninstall(): void {

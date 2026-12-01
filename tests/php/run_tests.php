@@ -148,6 +148,75 @@ assertSame(null, SmartCropRunner::validateCropRect(['x' => 0, 'y' => 0, 'width' 
 assertSame(null, SmartCropRunner::validateCropRect(['x' => 0, 'y' => 0, 'width' => 0, 'height' => 100], 400, 400, 1, 1), 'zero width rejected');
 
 // ---------------------------------------------------------------------------
+// 5b. Bundled binary permission healing, custom path protection & symlink rejection
+// ---------------------------------------------------------------------------
+assertSame(0755, SmartCropRunner::computeSafeExecutableMode(0644), '0644 repairs to 0755');
+assertSame(0750, SmartCropRunner::computeSafeExecutableMode(0640), '0640 repairs to 0750');
+assertSame(0700, SmartCropRunner::computeSafeExecutableMode(0600), '0600 repairs to 0700');
+assertSame(0755, SmartCropRunner::computeSafeExecutableMode(0666), '0666 strips world-write bit -> 0755 (never 0777)');
+assertSame(0755, SmartCropRunner::computeSafeExecutableMode(null), 'null perms default to 0755');
+
+$permTmpDir = sys_get_temp_dir() . '/imagesmartcrop_perm_test_' . getmypid();
+$permBinDir = $permTmpDir . '/bin';
+$permExtDir = $permTmpDir . '/external';
+@mkdir($permBinDir, 0755, true);
+@mkdir($permExtDir, 0755, true);
+
+$detectedName = SmartCropRunner::detectPlatformBinaryName();
+if($detectedName !== null && PHP_OS_FAMILY !== 'Windows') {
+	// Case A: Bundled binary extracted as 0644 (non-executable) -> auto-repaired to 0755
+	$bundledFile = $permBinDir . '/' . $detectedName;
+	file_put_contents($bundledFile, "#!/bin/sh\necho 'smartcrop 0.1.0'\n");
+	chmod($bundledFile, 0644);
+	clearstatcache(true, $bundledFile);
+	assertTrue(!is_executable($bundledFile), 'fixture bundled binary starts non-executable');
+
+	$inspectAuto = SmartCropRunner::inspectBinary($permBinDir, '', false);
+	assertTrue($inspectAuto['available'], 'bundled non-executable binary auto-healed cleanly: ' . ($inspectAuto['error'] ?? ''));
+	assertSame(true, $inspectAuto['autoChmodAttempted'], 'autoChmodAttempted recorded');
+	assertSame(true, $inspectAuto['autoChmodSucceeded'], 'autoChmodSucceeded recorded');
+	assertSame(0755, fileperms($bundledFile) & 0777, 'bundled binary repaired to 0755 (not 0777)');
+
+	// Case B: Restrictive 0640 bundled binary -> repaired to 0750 (preserves zero world perms)
+	chmod($bundledFile, 0640);
+	clearstatcache(true, $bundledFile);
+	$inspectRestricted = SmartCropRunner::inspectBinary($permBinDir, '', false);
+	assertTrue($inspectRestricted['available'], '0640 bundled binary auto-healed');
+	assertSame(0750, fileperms($bundledFile) & 0777, '0640 bundled binary repaired to 0750');
+	@unlink($bundledFile);
+
+	// Case C: Symlink placed inside bundled bin/ -> MUST be rejected (never chmod'd or executed)
+	$outsideTarget = $permExtDir . '/outside-target';
+	file_put_contents($outsideTarget, "#!/bin/sh\necho 'outside'\n");
+	chmod($outsideTarget, 0644);
+	symlink($outsideTarget, $bundledFile);
+	$inspectSymlink = SmartCropRunner::inspectBinary($permBinDir, '', false);
+	assertSame(false, $inspectSymlink['available'], 'symlinked bundled binary rejected');
+	assertSame(false, $inspectSymlink['autoChmodAttempted'], 'symlinked bundled binary never chmod attempted');
+	assertSame(0644, fileperms($outsideTarget) & 0777, 'symlink target permissions untouched');
+	@unlink($bundledFile);
+
+	// Case D: Non-executable custom binary path -> MUST NOT be chmod'd; clear error returned
+	$inspectCustom = SmartCropRunner::inspectBinary($permBinDir, $outsideTarget, false);
+	assertSame(false, $inspectCustom['available'], 'non-executable custom binary rejected');
+	assertSame(false, $inspectCustom['autoChmodAttempted'], 'custom binary never auto-chmodded');
+	assertSame(0644, fileperms($outsideTarget) & 0777, 'custom binary permissions remain untouched');
+	assertTrue(
+		$inspectCustom['error'] !== null && strpos($inspectCustom['error'], 'chmod 755') !== false,
+		'custom binary error includes actionable chmod 755 hint'
+	);
+
+	// Case E: Null-byte custom path rejected cleanly
+	$inspectNull = SmartCropRunner::inspectBinary($permBinDir, "/tmp/bad\0path", false);
+	assertSame(false, $inspectNull['available'], 'null-byte custom path rejected');
+
+	@unlink($outsideTarget);
+}
+@rmdir($permBinDir);
+@rmdir($permExtDir);
+@rmdir($permTmpDir);
+
+// ---------------------------------------------------------------------------
 // 6. End-to-end integration test with real compiled smartcrop binary
 // ---------------------------------------------------------------------------
 $binaryPath = $argv[1] ?? (__DIR__ . '/../../rust/target/x86_64-unknown-linux-musl/release/smartcrop');

@@ -39,7 +39,12 @@ class ImageSmartCropConfig extends ModuleConfig {
 		/** @var ImageSmartCrop $module */
 		$module = $modules->get('ImageSmartCrop');
 		$customPath = (string) ($this->get('customBinaryPath') ?? '');
-		$status = SmartCropRunner::inspectBinary($module->getModuleBinDir(), $customPath, true);
+		$status = SmartCropRunner::inspectBinary(
+			$module->getModuleBinDir(),
+			$customPath,
+			true,
+			$module->getMetadataCacheDir()
+		);
 
 		// --- Binary Status Panel ---
 		/** @var InputfieldMarkup $fStatus */
@@ -58,11 +63,14 @@ class ImageSmartCropConfig extends ModuleConfig {
 		$rows[] = '<tr><td><strong>Expected Binary</strong></td><td><code>' . $esc($status['expectedName'] ?? 'Unsupported platform') . '</code></td></tr>';
 		$rows[] = '<tr><td><strong>Resolved Path</strong></td><td><code>' . $esc($status['path'] ?? 'Not resolved') . '</code> (' . $esc($status['source']) . ')</td></tr>';
 		$rows[] = '<tr><td><strong>PHP proc_open()</strong></td><td>' . ($status['procOpenAvailable'] ? 'Available' : 'Disabled') . '</td></tr>';
+		if(!empty($status['autoChmodSucceeded'])) {
+			$rows[] = '<tr><td><strong>Permissions</strong></td><td>Execute permission was automatically restored on the bundled binary.</td></tr>';
+		}
 		if($status['version'] !== null) {
 			$rows[] = '<tr><td><strong>Binary Version</strong></td><td><code>' . $esc($status['version']) . '</code></td></tr>';
 		}
 		if($status['error'] !== null) {
-			$rows[] = '<tr><td><strong>Details</strong></td><td>' . $esc($status['error']) . '</td></tr>';
+			$rows[] = '<tr><td><strong>Details &amp; Resolution</strong></td><td>' . $esc($status['error']) . '</td></tr>';
 		}
 		$rows[] = '<tr><td><strong>Metadata Cache</strong></td><td><code>' . $esc($module->getMetadataCacheDir()) . '</code></td></tr>';
 

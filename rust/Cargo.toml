@@ -6,7 +6,7 @@ rust-version = "1.91"
 license = "AGPL-3.0-only"
 description = "Portable local smart-cropping CLI for ProcessWire ImageSmartCrop, powered by Zensally CropAnalyzerV2."
 readme = "../README.md"
-repository = "https://github.com/processwire-community/ImageSmartCrop"
+repository = "https://github.com/phlppschrr/ImageSmartCrop"
 
 [[bin]]
 name = "smartcrop"

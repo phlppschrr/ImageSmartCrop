@@ -32,6 +32,16 @@ class SmartCropRunner {
 	public const SUPPORTED_EXTENSIONS = array('jpg', 'jpeg', 'png', 'webp');
 
 	/**
+	 * Exact allowlist of bundled prebuilt binary filenames inside the module's bin/ directory.
+	 */
+	public const BUNDLED_BINARY_NAMES = array(
+		'smartcrop-linux-x86_64',
+		'smartcrop-linux-aarch64',
+		'smartcrop-macos-aarch64',
+		'smartcrop-macos-x86_64',
+	);
+
+	/**
 	 * Prefix used for smart-crop variation suffixes (e.g. "sc1a2b3c4d").
 	 */
 	public const SUFFIX_PREFIX = 'sc';
@@ -89,7 +99,18 @@ class SmartCropRunner {
 	 * Check whether PHP allows safe process execution via proc_open().
 	 */
 	public static function isProcOpenAvailable(): bool {
-		if(!function_exists('proc_open')) {
+		return self::isFunctionEnabled('proc_open');
+	}
+
+	/**
+	 * Check whether PHP allows changing file permissions via chmod().
+	 */
+	public static function isChmodAvailable(): bool {
+		return self::isFunctionEnabled('chmod');
+	}
+
+	private static function isFunctionEnabled(string $fn): bool {
+		if(!function_exists($fn)) {
 			return false;
 		}
 		$disabled = (string) ini_get('disable_functions');
@@ -97,11 +118,34 @@ class SmartCropRunner {
 			return true;
 		}
 		$list = array_map('trim', explode(',', strtolower($disabled)));
-		return !in_array('proc_open', $list, true);
+		return !in_array(strtolower($fn), $list, true);
+	}
+
+	/**
+	 * Compute a safe executable file mode without ever granting world-write (never 0777).
+	 * Preserves existing group/world read boundaries (e.g. 0644 -> 0755, 0640 -> 0750, 0600 -> 0700).
+	 */
+	public static function computeSafeExecutableMode(?int $currentPerms): int {
+		if($currentPerms === null) {
+			return 0755;
+		}
+		$mode = ($currentPerms & 0777) & ~0022; // strip group- and world-writable bits
+		$mode |= 0700; // owner rwx
+		if(($mode & 0040) !== 0) {
+			$mode |= 0010; // group +x only if group-readable
+		}
+		if(($mode & 0004) !== 0) {
+			$mode |= 0001; // other +x only if world-readable
+		}
+		return $mode;
 	}
 
 	/**
 	 * Resolve and inspect the smartcrop binary path and runtime compatibility.
+	 *
+	 * For bundled binaries inside the module's bin/ directory, automatically repairs missing
+	 * execute permissions (common after ProcessWire ZIP extraction) using strict allowlist,
+	 * symlink, and directory-confinement checks. Custom binary paths are never chmod'd.
 	 *
 	 * @return array{
 	 *   path: ?string,
@@ -111,6 +155,8 @@ class SmartCropRunner {
 	 *   procOpenAvailable: bool,
 	 *   available: bool,
 	 *   executable: bool,
+	 *   autoChmodAttempted: bool,
+	 *   autoChmodSucceeded: bool,
 	 *   version: ?string,
 	 *   error: ?string
 	 * }
@@ -133,11 +179,15 @@ class SmartCropRunner {
 			'procOpenAvailable' => $procOpenAvailable,
 			'available' => false,
 			'executable' => false,
+			'autoChmodAttempted' => false,
+			'autoChmodSucceeded' => false,
 			'version' => null,
 			'error' => null,
 		);
 
 		$customPath = trim($customPath);
+		$realBinDir = null;
+
 		if($customPath !== '') {
 			$result['source'] = 'custom';
 			if(strpos($customPath, "\0") !== false) {
@@ -146,12 +196,26 @@ class SmartCropRunner {
 			}
 			$candidate = $customPath;
 		} else {
-			if($expectedName === null) {
+			if($expectedName === null || !in_array($expectedName, self::BUNDLED_BINARY_NAMES, true)) {
 				$result['error'] = "Unsupported platform ($platform). Supported platforms: Linux x86_64/aarch64, macOS aarch64/x86_64.";
 				return $result;
 			}
 			$result['source'] = 'auto';
-			$candidate = rtrim($moduleBinDir, '/\\') . DIRECTORY_SEPARATOR . $expectedName;
+			$realBinDir = realpath($moduleBinDir);
+			if($realBinDir === false || !is_dir($realBinDir)) {
+				$candidate = rtrim($moduleBinDir, '/\\') . DIRECTORY_SEPARATOR . $expectedName;
+				$result['path'] = $candidate;
+				$result['error'] = "Module binary directory not found: {$moduleBinDir}";
+				return $result;
+			}
+			$candidate = $realBinDir . DIRECTORY_SEPARATOR . $expectedName;
+
+			// Reject symlinks for bundled binaries to prevent symlink escape or unsafe chmod targets.
+			if(is_link($candidate)) {
+				$result['path'] = $candidate;
+				$result['error'] = "Refusing to use symlinked bundled binary: {$candidate}. Replace it with the real binary file or configure an explicit Custom Binary Path.";
+				return $result;
+			}
 		}
 
 		$resolved = realpath($candidate);
@@ -161,23 +225,54 @@ class SmartCropRunner {
 			return $result;
 		}
 
+		// Enforce strict directory confinement for bundled binaries.
+		if($result['source'] === 'auto') {
+			$prefix = $realBinDir . DIRECTORY_SEPARATOR;
+			if(
+				strpos($resolved, $prefix) !== 0
+				|| dirname($resolved) !== $realBinDir
+				|| basename($resolved) !== $expectedName
+			) {
+				$result['path'] = $candidate;
+				$result['error'] = "Bundled binary path escaped module bin/ directory: {$candidate}";
+				return $result;
+			}
+		}
+
 		$result['path'] = $resolved;
+
 		if(!is_executable($resolved)) {
-			$result['error'] = "Binary exists but is not executable (run chmod +x): {$resolved}";
-			return $result;
+			if($result['source'] === 'auto') {
+				$result['autoChmodAttempted'] = true;
+				if(self::isChmodAvailable()) {
+					$perms = @fileperms($resolved);
+					$targetMode = self::computeSafeExecutableMode($perms !== false ? $perms : null);
+					@chmod($resolved, $targetMode);
+					clearstatcache(true, $resolved);
+				}
+				if(is_executable($resolved)) {
+					$result['autoChmodSucceeded'] = true;
+				} else {
+					$result['error'] = "Bundled binary exists at {$resolved}, but is not executable and automatic permission repair failed (file ownership, disabled chmod(), or read-only filesystem). Fix via SSH/SFTP with: chmod 755 {$resolved} — or move the binary outside the webroot and set Custom Binary Path.";
+					return $result;
+				}
+			} else {
+				$result['error'] = "Custom binary exists at {$resolved}, but is not executable. ImageSmartCrop never modifies permissions on custom binary paths; run: chmod 755 {$resolved}";
+				return $result;
+			}
 		}
 
 		$result['executable'] = true;
 
 		if(!$procOpenAvailable) {
-			$result['error'] = 'PHP proc_open() is disabled in this environment.';
+			$result['error'] = 'PHP proc_open() is disabled in this environment (check disable_functions in php.ini).';
 			return $result;
 		}
 
 		if($probeVersion) {
 			$version = self::probeBinaryVersion($resolved, 5, $cacheBaseDir);
 			if($version === null) {
-				$result['error'] = "Binary failed compatibility check (--version): {$resolved}";
+				$result['error'] = "Binary failed compatibility check (--version): {$resolved}. Verify that the filesystem is not mounted noexec, the binary matches {$platform}, and execution is permitted (or move it to an executable path and configure Custom Binary Path).";
 				return $result;
 			}
 			$result['version'] = $version;
