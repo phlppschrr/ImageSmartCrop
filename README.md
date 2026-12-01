@@ -64,7 +64,7 @@ ImageSmartCrop/
 ├── LICENSES/
 │   ├── MIT                            # ProcessWire PHP module license
 │   ├── AGPL-3.0                       # Rust CLI binary license (included in module ZIPs)
-│   └── THIRD-PARTY-NOTICES.md         # Corresponding source offer & model weight audit
+│   └── THIRD-PARTY-NOTICES.md         # Corresponding source offer & third-party model notices
 ├── README.md
 ├── .gitattributes                     # Excludes dev/Rust/test/CI files from exported ZIPs
 ├── rust/                              # (export-ignore) Rust CLI crate (pinned Zensally)
@@ -317,6 +317,6 @@ Measured locally on Linux x86-64 with the statically linked release binary (`tes
 
 ## Licensing
 
+- **ProcessWire PHP Module (`ImageSmartCrop*.php`, `SmartCropRunner.php`)**: Licensed under **MIT** (see [`LICENSES/MIT`](LICENSES/MIT)). The module invokes the `smartcrop` CLI binary as a separate process via `proc_open()`.
 - **Rust CLI (`rust/`) & Bundled Binaries (`bin/smartcrop-*`)**: Licensed under **AGPL-3.0-only** (see [`LICENSES/AGPL-3.0`](LICENSES/AGPL-3.0)), matching Zensally's open-source license. Complete corresponding source code and build definitions are available at https://github.com/phlppschrr/ImageSmartCrop.
-- **ProcessWire Module (`ImageSmartCrop*.php`, `SmartCropRunner.php`)**: Licensed under **MIT** (see [`LICENSES/MIT`](LICENSES/MIT)).
-- **Third-Party & Embedded Model Weight Audit**: See [`LICENSES/THIRD-PARTY-NOTICES.md`](LICENSES/THIRD-PARTY-NOTICES.md) — **important:** review the documented release-blocker legal review notice regarding embedded neural model weights (`MicroSalNet v3` / `DUTS-TR` provenance) before public or commercial binary redistribution.
+- **Embedded Model Weights & Third-Party Notices**: The `smartcrop` binaries embed three models from [Zensally](https://github.com/imazen/zensally): **YuNet** (MIT), **MediaPipe Selfie Segmentation** (Apache-2.0), and **MicroSalNet v3** (trained by Imazen on `DUTS-TR` with `U²-Netp` distillation). See [`LICENSES/THIRD-PARTY-NOTICES.md`](LICENSES/THIRD-PARTY-NOTICES.md) for upstream licenses, academic training-data provenance, and attribution details. Users should review upstream model terms for their own commercial use or redistribution.
