@@ -84,6 +84,7 @@ cp "${REPO_ROOT}/ImageSmartCrop.module.php" "${MOCK_REPO}/"
 cp "${REPO_ROOT}/ImageSmartCropConfig.php" "${MOCK_REPO}/"
 cp "${REPO_ROOT}/SmartCropRunner.php" "${MOCK_REPO}/"
 cp "${REPO_ROOT}/README.md" "${MOCK_REPO}/"
+cp "${REPO_ROOT}/API.md" "${MOCK_REPO}/"
 cp "${REPO_ROOT}/bin/.htaccess" "${MOCK_REPO}/bin/"
 cp "${REPO_ROOT}/bin/README.md" "${MOCK_REPO}/bin/"
 cp "${REPO_ROOT}/LICENSES/MIT" "${MOCK_REPO}/LICENSES/"
@@ -105,6 +106,7 @@ assert_eq 64 "${#BASE_FP}" "source fingerprint is a 64-char SHA-256 hex digest"
 echo "// php edit" >> "${MOCK_REPO}/ImageSmartCrop.module.php"
 echo "// php test edit" >> "${MOCK_REPO}/tests/php/run_tests.php"
 echo "readme edit" >> "${MOCK_REPO}/README.md"
+echo "api docs edit" >> "${MOCK_REPO}/API.md"
 echo "docs edit" >> "${MOCK_REPO}/docs/BUILD.md"
 echo "license edit" >> "${MOCK_REPO}/LICENSES/MIT"
 echo "# unrelated workflow comment" >> "${MOCK_REPO}/.github/workflows/build.yml"
@@ -262,6 +264,7 @@ for must_have in \
   "ImageSmartCrop/ImageSmartCropConfig.php" \
   "ImageSmartCrop/SmartCropRunner.php" \
   "ImageSmartCrop/README.md" \
+  "ImageSmartCrop/API.md" \
   "ImageSmartCrop/bin/.htaccess" \
   "ImageSmartCrop/bin/README.md" \
   "ImageSmartCrop/bin/smartcrop-linux-x86_64" \

@@ -42,9 +42,15 @@ class SmartCropRunner {
 	);
 
 	/**
-	 * Prefix used for smart-crop variation suffixes (e.g. "sc1a2b3c4d").
+	 * Prefix used for default smart-crop variation suffixes (e.g. "sc1a2b3c4d").
 	 */
 	public const SUFFIX_PREFIX = 'sc';
+
+	/**
+	 * Prefix used for per-call override variation suffixes (e.g. "sco1a2b3c4d")
+	 * so per-call overrides coexist safely with default module variations at identical dimensions.
+	 */
+	public const OVERRIDE_SUFFIX_PREFIX = 'sco';
 
 	/**
 	 * Maximum bytes accepted on stdout from the CLI binary (4 MiB).
@@ -354,12 +360,134 @@ class SmartCropRunner {
 	}
 
 	/**
+	 * Parse the optional `smartcrop` option passed to Pageimage::size($w, $h, $options).
+	 *
+	 * Supported values:
+	 * - omitted / null: follow global module settings and default priority rules
+	 * - false: disable smart cropping for this call
+	 * - true: explicitly enable smart cropping (overrides manual focus unless caller also sets focus=true,
+	 *         and works even if global module setting `enabled` is off)
+	 * - 'minimal' | 'maximal': shorthand to enable smart cropping with the given cropMode
+	 * - array: enable smart cropping with per-call Zensally solver overrides (supports both camelCase
+	 *          module keys and native Zensally snake_case keys, plus `mode` alias for `cropMode`)
+	 *
+	 * @param mixed $option
+	 * @return array{explicit: bool, enabled: ?bool, overrides: array<string, mixed>}
+	 */
+	public static function parseSmartCropOption($option): array {
+		if($option === null) {
+			return array('explicit' => false, 'enabled' => null, 'overrides' => array());
+		}
+
+		if(is_bool($option)) {
+			return array('explicit' => true, 'enabled' => $option, 'overrides' => array());
+		}
+
+		if(is_int($option)) {
+			if($option === 0) {
+				return array('explicit' => true, 'enabled' => false, 'overrides' => array());
+			}
+			if($option === 1) {
+				return array('explicit' => true, 'enabled' => true, 'overrides' => array());
+			}
+		}
+
+		if(is_string($option)) {
+			$val = strtolower(trim($option));
+			if($val === 'false' || $val === 'off' || $val === '0') {
+				return array('explicit' => true, 'enabled' => false, 'overrides' => array());
+			}
+			if($val === 'true' || $val === 'on' || $val === '1') {
+				return array('explicit' => true, 'enabled' => true, 'overrides' => array());
+			}
+			if($val === 'minimal' || $val === 'maximal') {
+				return array(
+					'explicit' => true,
+					'enabled' => true,
+					'overrides' => array('cropMode' => $val),
+				);
+			}
+			return array('explicit' => false, 'enabled' => null, 'overrides' => array());
+		}
+
+		if(is_array($option)) {
+			if(array_key_exists('enabled', $option) && ($option['enabled'] === false || $option['enabled'] === 0)) {
+				return array('explicit' => true, 'enabled' => false, 'overrides' => array());
+			}
+
+			$keyMap = array(
+				'cropMode' => 'cropMode',
+				'crop_mode' => 'cropMode',
+				'mode' => 'cropMode',
+				'band' => 'band',
+				'cutWeight' => 'cutWeight',
+				'cut_weight' => 'cutWeight',
+				'thirdsWeight' => 'thirdsWeight',
+				'thirds_weight' => 'thirdsWeight',
+				'horizonWeight' => 'horizonWeight',
+				'horizon_weight' => 'horizonWeight',
+				'uncapturedWeight' => 'uncapturedWeight',
+				'uncaptured_weight' => 'uncapturedWeight',
+				'areaWeight' => 'areaWeight',
+				'area_weight' => 'areaWeight',
+				'zoomPadding' => 'zoomPadding',
+				'zoom_padding' => 'zoomPadding',
+				'minScaleFloor' => 'minScaleFloor',
+				'min_scale_floor' => 'minScaleFloor',
+			);
+
+			$overrides = array();
+			foreach($option as $key => $val) {
+				if(!is_string($key)) {
+					continue;
+				}
+				if(isset($keyMap[$key])) {
+					$overrides[$keyMap[$key]] = $val;
+				}
+			}
+
+			return array(
+				'explicit' => true,
+				'enabled' => true,
+				'overrides' => $overrides,
+			);
+		}
+
+		return array('explicit' => false, 'enabled' => null, 'overrides' => array());
+	}
+
+	/**
+	 * Merge per-call solver overrides on top of a base solver config and normalize bounds.
+	 *
+	 * @param array<string, mixed> $baseConfig
+	 * @param array<string, mixed> $overrides
+	 * @return array{
+	 *   cropMode: string,
+	 *   band: int,
+	 *   cutWeight: float,
+	 *   thirdsWeight: float,
+	 *   horizonWeight: float,
+	 *   uncapturedWeight: float,
+	 *   areaWeight: float,
+	 *   zoomPadding: float,
+	 *   minScaleFloor: float
+	 * }
+	 */
+	public static function mergeSolverConfig(array $baseConfig, array $overrides): array {
+		return self::normalizeSolverConfig(array_merge($baseConfig, $overrides));
+	}
+
+	/**
 	 * Determine whether a Pageimage::size() call is eligible for automatic smart cropping.
 	 *
 	 * Priority order:
 	 * 1. Respect explicit cropping instructions (cropping=false, center, north, coordinates, cropExtra, rotate, flip).
-	 * 2. Respect native manual ProcessWire focus points ($image->hasFocus).
-	 * 3. Only intervene when both target width and target height are > 0 (never proportional resizes).
+	 * 2. Respect explicit per-call `smartcrop` option:
+	 *    - `'smartcrop' => false` opts out.
+	 *    - `'smartcrop' => true | 'minimal' | 'maximal' | [...]` explicitly opts in and overrides stored
+	 *      manual focus unless the caller also explicitly passed `'focus' => true`.
+	 * 3. Otherwise respect native manual ProcessWire focus points ($image->hasFocus, unless `'focus' => false`).
+	 * 4. Only intervene when both target width and target height are > 0 (never proportional resizes).
 	 */
 	public static function shouldSmartCrop(
 		int $targetWidth,
@@ -380,8 +508,12 @@ class SmartCropRunner {
 			return false;
 		}
 
-		// Explicit per-call opt-out.
-		if(array_key_exists('smartcrop', $callerOptions) && $callerOptions['smartcrop'] === false) {
+		// Parse explicit per-call smartcrop option (false / true / 'minimal' / 'maximal' / array).
+		$scOpt = array_key_exists('smartcrop', $callerOptions)
+			? self::parseSmartCropOption($callerOptions['smartcrop'])
+			: array('explicit' => false, 'enabled' => null, 'overrides' => array());
+
+		if($scOpt['enabled'] === false) {
 			return false;
 		}
 
@@ -411,16 +543,25 @@ class SmartCropRunner {
 			return false;
 		}
 
-		// Respect explicit cropping directives: only boolean true (or integer 1) permits auto smart cropping.
+		// Respect explicit cropping directives: only boolean true (or integer 1) permits smart cropping.
 		$cropping = array_key_exists('cropping', $effective) ? $effective['cropping'] : true;
 		if($cropping !== true && $cropping !== 1) {
 			return false;
 		}
 
-		// Respect manual ProcessWire focus points (priority #2).
-		$useFocus = array_key_exists('focus', $effective) ? (bool) $effective['focus'] : true;
-		if($useFocus && $hasManualFocus) {
-			return false;
+		// Manual ProcessWire focus point handling:
+		// - If caller explicitly passed 'focus', always honor it.
+		// - Else if caller explicitly requested 'smartcrop' => true | mode | [...], allow overriding stored focus.
+		// - Otherwise respect stored $image->hasFocus (respecting $config->imageSizerOptions['focus']).
+		if(array_key_exists('focus', $callerOptions)) {
+			if((bool) $callerOptions['focus'] && $hasManualFocus) {
+				return false;
+			}
+		} else if(!($scOpt['explicit'] && $scOpt['enabled'] === true)) {
+			$useFocus = array_key_exists('focus', $effective) ? (bool) $effective['focus'] : true;
+			if($useFocus && $hasManualFocus) {
+				return false;
+			}
 		}
 
 		return true;
@@ -481,10 +622,14 @@ class SmartCropRunner {
 	}
 
 	/**
-	 * Build a deterministic, compact ProcessWire variation suffix (e.g. "sc3f91a0b2")
+	 * Build a deterministic, compact ProcessWire variation suffix (e.g. "sc3f91a0b2" or "sco3f91a0b2")
 	 * capturing the active crop mode, effective solver parameters, and binary version.
 	 */
-	public static function computeVariationSuffix(array $solverConfig, string $binaryVersion): string {
+	public static function computeVariationSuffix(
+		array $solverConfig,
+		string $binaryVersion,
+		bool $isOverride = false
+	): string {
 		$cfg = self::normalizeSolverConfig($solverConfig);
 
 		$parts = array(
@@ -505,14 +650,19 @@ class SmartCropRunner {
 		}
 
 		$hash = substr(hash('sha256', implode('|', $parts)), 0, 8);
-		return self::SUFFIX_PREFIX . $hash;
+		$prefix = $isOverride ? self::OVERRIDE_SUFFIX_PREFIX : self::SUFFIX_PREFIX;
+		return $prefix . $hash;
 	}
 
 	/**
-	 * Check whether a variation suffix token belongs to ImageSmartCrop.
+	 * Check whether a variation suffix token belongs to ImageSmartCrop
+	 * (either a default "sc<8-hex>" token or a per-call override "sco<8-hex>" token).
 	 */
 	public static function isSmartCropSuffix(string $suffix): bool {
-		return (bool) preg_match('/^' . self::SUFFIX_PREFIX . '[0-9a-f]{8}$/', $suffix);
+		return (bool) preg_match(
+			'/^(?:' . self::SUFFIX_PREFIX . '|' . self::OVERRIDE_SUFFIX_PREFIX . ')[0-9a-f]{8}$/',
+			$suffix
+		);
 	}
 
 	/**

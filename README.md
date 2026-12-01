@@ -32,9 +32,10 @@ Zensally CropAnalyzerV2 (64×48 native CropMetadata JSON)
 `ImageSmartCrop` strictly follows ProcessWire conventions:
 
 1. **Explicit developer cropping instructions always win** (`cropping=false`, `'center'`, `'north'`, `'nw'`, `'x10y20'`, explicit `cropExtra`, `rotate`, `flip`, `autoRotation=false`, or `'smartcrop' => false`).
-2. **Manual ProcessWire focus points always win** (`$image->hasFocus === true`, unless caller explicitly sets `'focus' => false`). The module never writes automatic focus points onto the `Pageimage`.
-3. **Automatic smart cropping** runs only when both target width and height are `> 0` and cropping is `true` (default). Proportional resizes such as `$image->width(800)` or `$image->height(600)` are never intercepted.
-4. **Native fallback** — if the binary is unavailable, disabled, times out, or encounters an unsupported/corrupt image, ProcessWire seamlessly falls back to native cropping and records a concise entry in the `image-smart-crop` log without emitting frontend output.
+2. **Explicit per-call `smartcrop` overrides** (`'smartcrop' => true`, `'minimal'`, `'maximal'`, or a solver override array) explicitly opt in for that call — overriding a stored manual focus point (unless `'focus' => true` is also passed) and working even when the global `enabled` toggle is off.
+3. **Manual ProcessWire focus points always win by default** (`$image->hasFocus === true`, unless `'focus' => false` or an explicit `'smartcrop'` opt-in is passed). The module never writes automatic focus points onto the `Pageimage`.
+4. **Automatic smart cropping** runs only when both target width and height are `> 0` and cropping is `true` (default). Proportional resizes such as `$image->width(800)` or `$image->height(600)` are never intercepted.
+5. **Native fallback** — if the binary is unavailable, disabled, times out, or encounters an unsupported/corrupt image, ProcessWire seamlessly falls back to native cropping and records a concise entry in the `image-smart-crop` log without emitting frontend output.
 
 ---
 
@@ -48,6 +49,7 @@ ImageSmartCrop/
 ├── ImageSmartCrop.module.php          # Native Pageimage::size & lifecycle hooks
 ├── ImageSmartCropConfig.php           # Native ProcessWire ModuleConfig UI
 ├── SmartCropRunner.php                # Safe proc_open() runner, auto-chmod, metadata cache, validation
+├── API.md                             # ProcessWire WireApiDocs / agent-ready API reference
 ├── bin/
 │   ├── .htaccess                      # Blocks direct HTTP downloads on Apache
 │   ├── README.md                      # Platform binary matrix & checksum verification
@@ -134,13 +136,32 @@ For security, `ImageSmartCrop` **never** modifies file permissions on custom bin
 
 ## Usage in ProcessWire Templates
 
-No template changes are required:
+No template changes are required for default automatic smart cropping, and you can also override crop mode, solver parameters, or manual focus behavior per `$image->size()` call. See [`API.md`](API.md) for the complete ProcessWire API reference (`php index.php docs ImageSmartCrop`).
 
 ```php
 // Automatically smart-cropped when no manual focus point is set:
 $thumb = $image->size(800, 600);
 $hero  = $image->size(1600, 900);
 $card  = $image->size(400, 400);
+
+// Explicitly force smart cropping even if a manual focus point is set
+// (or when the global module "enabled" toggle is off):
+$forced = $image->size(800, 600, ['smartcrop' => true]);
+
+// Override crop mode for a single call (shorthand):
+$tight = $image->size(400, 400, ['smartcrop' => 'maximal']);
+$wide  = $image->size(1600, 900, ['smartcrop' => 'minimal']);
+
+// Override individual Zensally solver parameters per call
+// (accepts both camelCase module keys and native Zensally snake_case keys):
+$avatar = $image->size(400, 400, [
+    'smartcrop' => [
+        'cropMode' => 'maximal', // or 'mode' => 'maximal'
+        'zoomPadding' => 0.35,   // or 'zoom_padding' => 0.35
+        'cutWeight' => 6.0,      // or 'cut_weight' => 6.0
+        'minScaleFloor' => 0.4,  // or 'min_scale_floor' => 0.4
+    ],
+]);
 
 // Untouched — proportional scaling:
 $wide = $image->width(800);
@@ -199,10 +220,11 @@ Maximal-only fields are automatically hidden in the ProcessWire admin UI unless 
    - Automatically cleaned up via hooks on `Pageimage::install`, `Pagefiles::delete`, `Pages::deleted`, and module `uninstall()`.
 
 2. **ProcessWire Image Variation Cache** (`site/assets/files/<pageId>/`)
-   - Smart-cropped variations use a compact native ProcessWire suffix (`-sc<8-hex-hash>`, e.g., `photo.800x600-sc3f91a0b2.jpg`), hashing the active mode, effective solver parameters, and binary version.
+   - Default smart-cropped variations use a compact native ProcessWire suffix (`-sc<8-hex-hash>`, e.g., `photo.800x600-sc3f91a0b2.jpg`), hashing the active mode, effective solver parameters, and binary version.
+   - Variations created with per-call solver overrides use `-sco<8-hex-hash>` (e.g., `photo.800x600-sco9a8b7c6d.jpg`) so multiple smart-crop styles at the exact same dimensions coexist cleanly without deleting each other.
    - **Existing valid variations trigger zero CLI invocations** (the binary version probe is also cached on disk keyed by realpath + mtime + size, so module updates automatically re-probe).
    - Adding a manual focus point or disabling the module immediately switches back to ProcessWire's native `photo.800x600.jpg` without deleting unrelated variations.
-   - When new solver parameters produce a replacement variation for the same image and dimensions, `Pageimage::createdVariation` automatically removes the superseded `-sc<oldhash>` file (and its `.webp` sibling) without any global cache wipe.
+   - When new module solver parameters produce a replacement default variation for the same image and dimensions, `Pageimage::createdVariation` automatically removes the superseded `-sc<oldhash>` file (and its `.webp` sibling) without any global cache wipe and without touching per-call `-sco<hash>` overrides.
 
 ---
 

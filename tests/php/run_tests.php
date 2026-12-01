@@ -82,11 +82,119 @@ assertTrue(!SmartCropRunner::shouldSmartCrop(800, 600, 'jpg', false, ['allowOrig
 assertTrue(!SmartCropRunner::shouldSmartCrop(800, 600, 'jpg', false, [], ['cropping' => false]), 'respect global $config->imageSizerOptions cropping=false');
 assertTrue(SmartCropRunner::shouldSmartCrop(800, 600, 'jpg', false, ['cropping' => true], ['cropping' => false]), 'caller cropping=true overrides config cropping=false');
 
+// Per-call `smartcrop` option parsing & priority rules
+$parsedNull = SmartCropRunner::parseSmartCropOption(null);
+assertSame(false, $parsedNull['explicit'], 'parseSmartCropOption(null) is not explicit');
+assertSame(null, $parsedNull['enabled'], 'parseSmartCropOption(null) enabled is null');
+assertSame([], $parsedNull['overrides'], 'parseSmartCropOption(null) has no overrides');
+
+$parsedFalse = SmartCropRunner::parseSmartCropOption(false);
+assertSame(true, $parsedFalse['explicit'], 'parseSmartCropOption(false) is explicit');
+assertSame(false, $parsedFalse['enabled'], 'parseSmartCropOption(false) disables smartcrop');
+
+assertSame(false, SmartCropRunner::parseSmartCropOption(0)['enabled'], 'parseSmartCropOption(0) disables smartcrop');
+assertSame(false, SmartCropRunner::parseSmartCropOption('off')['enabled'], 'parseSmartCropOption("off") disables smartcrop');
+assertSame(false, SmartCropRunner::parseSmartCropOption('false')['enabled'], 'parseSmartCropOption("false") disables smartcrop');
+assertSame(false, SmartCropRunner::parseSmartCropOption(['enabled' => false, 'cropMode' => 'maximal'])['enabled'], 'parseSmartCropOption([enabled=>false]) disables smartcrop');
+
+$parsedTrue = SmartCropRunner::parseSmartCropOption(true);
+assertSame(true, $parsedTrue['explicit'], 'parseSmartCropOption(true) is explicit');
+assertSame(true, $parsedTrue['enabled'], 'parseSmartCropOption(true) enables smartcrop');
+assertSame([], $parsedTrue['overrides'], 'parseSmartCropOption(true) has no overrides');
+assertSame(true, SmartCropRunner::parseSmartCropOption(1)['enabled'], 'parseSmartCropOption(1) enables smartcrop');
+assertSame(true, SmartCropRunner::parseSmartCropOption('on')['enabled'], 'parseSmartCropOption("on") enables smartcrop');
+
+$parsedMaxStr = SmartCropRunner::parseSmartCropOption('MAXIMAL');
+assertSame(true, $parsedMaxStr['explicit'], 'parseSmartCropOption("MAXIMAL") is explicit');
+assertSame(true, $parsedMaxStr['enabled'], 'parseSmartCropOption("MAXIMAL") enables smartcrop');
+assertSame(['cropMode' => 'maximal'], $parsedMaxStr['overrides'], 'parseSmartCropOption("MAXIMAL") sets cropMode=maximal');
+
+$parsedMinStr = SmartCropRunner::parseSmartCropOption('minimal');
+assertSame(['cropMode' => 'minimal'], $parsedMinStr['overrides'], 'parseSmartCropOption("minimal") sets cropMode=minimal');
+
+$parsedUnknownStr = SmartCropRunner::parseSmartCropOption('bogus');
+assertSame(false, $parsedUnknownStr['explicit'], 'unknown string option is ignored cleanly');
+
+$parsedCamel = SmartCropRunner::parseSmartCropOption([
+	'cropMode' => 'maximal',
+	'band' => 3,
+	'cutWeight' => 6.0,
+	'thirdsWeight' => 0.5,
+	'horizonWeight' => 0.75,
+	'uncapturedWeight' => 3.5,
+	'areaWeight' => 0.25,
+	'zoomPadding' => 0.2,
+	'minScaleFloor' => 0.4,
+	'unknownKey' => 999,
+]);
+assertSame(true, $parsedCamel['enabled'], 'camelCase array enables smartcrop');
+assertSame('maximal', $parsedCamel['overrides']['cropMode'], 'camelCase cropMode parsed');
+assertSame(3, $parsedCamel['overrides']['band'], 'camelCase band parsed');
+assertSame(6.0, $parsedCamel['overrides']['cutWeight'], 'camelCase cutWeight parsed');
+assertSame(0.2, $parsedCamel['overrides']['zoomPadding'], 'camelCase zoomPadding parsed');
+assertTrue(!array_key_exists('unknownKey', $parsedCamel['overrides']), 'unknown array keys ignored');
+
+$parsedSnake = SmartCropRunner::parseSmartCropOption([
+	'mode' => 'maximal',
+	'cut_weight' => 5.5,
+	'thirds_weight' => 0.4,
+	'horizon_weight' => 0.8,
+	'uncaptured_weight' => 2.5,
+	'area_weight' => 0.2,
+	'zoom_padding' => 0.3,
+	'min_scale_floor' => 0.5,
+]);
+assertSame('maximal', $parsedSnake['overrides']['cropMode'], 'mode alias maps to cropMode');
+assertSame(5.5, $parsedSnake['overrides']['cutWeight'], 'snake_case cut_weight maps to cutWeight');
+assertSame(0.3, $parsedSnake['overrides']['zoomPadding'], 'snake_case zoom_padding maps to zoomPadding');
+assertSame(0.5, $parsedSnake['overrides']['minScaleFloor'], 'snake_case min_scale_floor maps to minScaleFloor');
+
+$parsedCropModeSnake = SmartCropRunner::parseSmartCropOption(['crop_mode' => 'maximal']);
+assertSame('maximal', $parsedCropModeSnake['overrides']['cropMode'], 'snake_case crop_mode maps to cropMode');
+
+// Solver config merging & clamping
+$merged = SmartCropRunner::mergeSolverConfig(SmartCropRunner::ZENSALLY_DEFAULTS, [
+	'cropMode' => 'maximal',
+	'band' => 999,
+	'zoomPadding' => -5.0,
+	'minScaleFloor' => 2.0,
+	'cutWeight' => 7.5,
+]);
+assertSame('maximal', $merged['cropMode'], 'mergeSolverConfig applies cropMode override');
+assertSame(64, $merged['band'], 'mergeSolverConfig clamps band to max 64');
+assertSame(0.0, $merged['zoomPadding'], 'mergeSolverConfig clamps zoomPadding to min 0.0');
+assertSame(1.0, $merged['minScaleFloor'], 'mergeSolverConfig clamps minScaleFloor to max 1.0');
+assertSame(7.5, $merged['cutWeight'], 'mergeSolverConfig applies cutWeight override');
+assertSame(0.25, $merged['thirdsWeight'], 'mergeSolverConfig preserves untouched base defaults');
+
+// Per-call smartcrop eligibility & focus precedence
+assertTrue(!SmartCropRunner::shouldSmartCrop(800, 600, 'jpg', false, ['smartcrop' => false]), 'smartcrop=false opts out');
+assertTrue(!SmartCropRunner::shouldSmartCrop(800, 600, 'jpg', false, ['smartcrop' => ['enabled' => false]]), 'smartcrop=[enabled=>false] opts out');
+assertTrue(SmartCropRunner::shouldSmartCrop(800, 600, 'jpg', true, ['smartcrop' => true]), 'smartcrop=true overrides manual focus point');
+assertTrue(SmartCropRunner::shouldSmartCrop(800, 600, 'jpg', true, ['smartcrop' => 'maximal']), 'smartcrop="maximal" overrides manual focus point');
+assertTrue(SmartCropRunner::shouldSmartCrop(800, 600, 'jpg', true, ['smartcrop' => ['cutWeight' => 6.0]]), 'smartcrop=[...] overrides manual focus point');
+assertTrue(!SmartCropRunner::shouldSmartCrop(800, 600, 'jpg', true, ['smartcrop' => true, 'focus' => true]), 'explicit focus=true still wins over smartcrop=true');
+assertTrue(SmartCropRunner::shouldSmartCrop(800, 600, 'jpg', true, ['smartcrop' => true, 'focus' => false]), 'smartcrop=true with focus=false allows smartcrop');
+assertTrue(!SmartCropRunner::shouldSmartCrop(800, 600, 'jpg', false, ['smartcrop' => true, 'cropping' => 'north']), 'explicit cropping=north still beats smartcrop=true');
+assertTrue(!SmartCropRunner::shouldSmartCrop(800, 600, 'jpg', false, ['smartcrop' => true, 'cropping' => false]), 'explicit cropping=false still beats smartcrop=true');
+assertTrue(!SmartCropRunner::shouldSmartCrop(800, 600, 'jpg', false, ['smartcrop' => true, 'cropExtra' => [0, 0, 100, 100]]), 'explicit cropExtra still beats smartcrop=true');
+assertTrue(!SmartCropRunner::shouldSmartCrop(800, 0, 'jpg', false, ['smartcrop' => true]), 'proportional width() still skips even with smartcrop=true');
+
 // ---------------------------------------------------------------------------
 // 3. Variation suffix hashing & invalidation rules
 // ---------------------------------------------------------------------------
 $sDefault = SmartCropRunner::computeVariationSuffix(SmartCropRunner::ZENSALLY_DEFAULTS, 'smartcrop 0.1.0');
 assertTrue(SmartCropRunner::isSmartCropSuffix($sDefault), 'default variation suffix format');
+assertTrue(str_starts_with($sDefault, 'sc') && !str_starts_with($sDefault, 'sco'), 'default variation suffix uses sc prefix');
+
+$sOverride = SmartCropRunner::computeVariationSuffix(
+	array_merge(SmartCropRunner::ZENSALLY_DEFAULTS, ['cropMode' => 'maximal']),
+	'smartcrop 0.1.0',
+	true
+);
+assertTrue(SmartCropRunner::isSmartCropSuffix($sOverride), 'override variation suffix matches isSmartCropSuffix()');
+assertTrue(str_starts_with($sOverride, 'sco'), 'override variation suffix uses sco prefix');
+assertTrue(!SmartCropRunner::isSmartCropSuffix('custom'), 'unrelated suffix rejected by isSmartCropSuffix()');
 
 // Changing a Maximal-only parameter while in Minimal mode MUST NOT change the Minimal suffix
 $sMinMaxParam = SmartCropRunner::computeVariationSuffix(
@@ -101,6 +209,7 @@ $sMax = SmartCropRunner::computeVariationSuffix(
 	'smartcrop 0.1.0'
 );
 assertTrue($sMax !== $sDefault, 'mode switch changes variation suffix');
+assertSame('o' . substr($sMax, 2), substr($sOverride, 2), 'override suffix shares exact 8-hex hash with default suffix');
 
 $sCut = SmartCropRunner::computeVariationSuffix(
 	array_merge(SmartCropRunner::ZENSALLY_DEFAULTS, ['cutWeight' => 6.0]),

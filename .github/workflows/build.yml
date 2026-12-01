@@ -505,6 +505,7 @@ jobs:
             ImageSmartCrop.module.php \
             ImageSmartCropConfig.php \
             SmartCropRunner.php \
+            API.md \
             README.md \
             bin/.htaccess \
             bin/README.md \

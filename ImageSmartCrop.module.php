@@ -58,7 +58,17 @@ class ImageSmartCrop extends WireData implements Module, ConfigurableModule {
 	 * explicit caller cropping instructions vs. default auto-cropping.
 	 */
 	public function hookBeforePageimageSize(HookEvent $event): void {
-		if(!$this->enabled) {
+		$options = $event->arguments(2);
+		if(!is_array($options)) {
+			$options = array();
+		}
+
+		$scOpt = array_key_exists('smartcrop', $options)
+			? SmartCropRunner::parseSmartCropOption($options['smartcrop'])
+			: array('explicit' => false, 'enabled' => null, 'overrides' => array());
+
+		$explicitEnable = $scOpt['explicit'] && $scOpt['enabled'] === true;
+		if(!$this->enabled && !$explicitEnable) {
 			return;
 		}
 
@@ -66,10 +76,6 @@ class ImageSmartCrop extends WireData implements Module, ConfigurableModule {
 		$image = $event->object;
 		$width = (int) $event->arguments(0);
 		$height = (int) $event->arguments(1);
-		$options = $event->arguments(2);
-		if(!is_array($options)) {
-			$options = array();
-		}
 
 		$config = $this->wire()->config;
 		$configSizerOptions = is_array($config->imageSizerOptions) ? $config->imageSizerOptions : array();
@@ -94,8 +100,16 @@ class ImageSmartCrop extends WireData implements Module, ConfigurableModule {
 			return;
 		}
 
-		$solverConfig = $this->getSolverConfig();
-		$scSuffix = SmartCropRunner::computeVariationSuffix($solverConfig, $binaryInfo['version']);
+		$baseSolverConfig = $this->getSolverConfig();
+		$solverConfig = !empty($scOpt['overrides'])
+			? SmartCropRunner::mergeSolverConfig($baseSolverConfig, $scOpt['overrides'])
+			: $baseSolverConfig;
+		$baseSuffix = SmartCropRunner::computeVariationSuffix($baseSolverConfig, $binaryInfo['version'], false);
+		$effectiveSuffix = SmartCropRunner::computeVariationSuffix($solverConfig, $binaryInfo['version'], false);
+		$isOverride = ($effectiveSuffix !== $baseSuffix);
+		$scSuffix = $isOverride
+			? SmartCropRunner::computeVariationSuffix($solverConfig, $binaryInfo['version'], true)
+			: $baseSuffix;
 
 		// Check if the target smart-cropped variation already exists on disk.
 		// If it exists (and forceNew/missing-webp don't require regeneration), attach the suffix
@@ -105,6 +119,9 @@ class ImageSmartCrop extends WireData implements Module, ConfigurableModule {
 
 		if(!$forceNew && $this->variationAlreadyExists($image, $width, $height, $effectiveOptions, $scSuffix)) {
 			$options['suffix'] = $this->appendSuffix($options['suffix'] ?? array(), $scSuffix);
+			if($image->hasFocus) {
+				$options['focus'] = false;
+			}
 			$event->arguments(2, $options);
 			return;
 		}
@@ -148,6 +165,9 @@ class ImageSmartCrop extends WireData implements Module, ConfigurableModule {
 		$rect = $result['rect'];
 		$options['cropExtra'] = array($rect['x'], $rect['y'], $rect['width'], $rect['height']);
 		$options['suffix'] = $this->appendSuffix($options['suffix'] ?? array(), $scSuffix);
+		if($image->hasFocus) {
+			$options['focus'] = false;
+		}
 		$event->arguments(2, $options);
 	}
 
