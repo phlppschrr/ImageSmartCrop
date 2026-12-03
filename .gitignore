@@ -1,6 +1,4 @@
 # Dependencies and build artifacts
-node_modules/
-dist/
 rust/target/
 
 # Environment and local files

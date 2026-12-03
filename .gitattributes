@@ -12,15 +12,5 @@
 /.gitignore export-ignore
 /.gitattributes export-ignore
 
-# Exclude non-ProcessWire workspace files if present in the repository
-/src export-ignore
-/index.html export-ignore
-/metadata.json export-ignore
-/package.json export-ignore
-/bun.lock export-ignore
-/tsconfig.json export-ignore
-/vite.config.ts export-ignore
-/.env.example export-ignore
-
 # Keep shell scripts as LF text
 .github/scripts/*.sh text eol=lf
