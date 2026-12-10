@@ -19,6 +19,7 @@ class ImageSmartCropConfig extends ModuleConfig {
 		return array_merge(
 			array(
 				'enabled' => 1,
+				'precomputeRatios' => '',
 				'customBinaryPath' => '',
 				'analyzeTimeout' => 30,
 				'cropTimeout' => 10,
@@ -100,6 +101,14 @@ class ImageSmartCropConfig extends ModuleConfig {
 		$fMode->addOption('maximal', 'Maximal — Zoom tightly onto the primary subject or face with configurable padding.');
 		$fMode->required = true;
 		$fsBasic->add($fMode);
+
+		/** @var InputfieldText $fRatios */
+		$fRatios = $modules->get('InputfieldText');
+		$fRatios->name = 'precomputeRatios';
+		$fRatios->label = 'Precompute Crop Ratios';
+		$fRatios->description = 'Optional: prepare crop coordinates with the first smart crop of an image. This does not create resized image files.';
+		$fRatios->notes = 'Example: 16:9, 4:3, 1:1. Up to six distinct ratios. Leave empty to compute crops on demand.';
+		$fsBasic->add($fRatios);
 
 		/** @var InputfieldText $fCustomPath */
 		$fCustomPath = $modules->get('InputfieldText');

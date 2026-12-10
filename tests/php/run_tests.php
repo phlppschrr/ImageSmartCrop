@@ -464,6 +464,30 @@ if(is_file($binaryPath) && is_executable($binaryPath)) {
 	);
 	assertSame(false, $resBad['ok'], 'corrupt image returns ok=false for fallback');
 
+	// Warm the requested future ratios without creating actual image variants.
+	$ratios = SmartCropRunner::normalizePrecomputeRatios('16:9, 1920:1080, 1:1, no, 0:1, 200:1');
+	assertSame(['16:9', '1:1'], $ratios, 'ratio list validates and normalizes duplicates');
+	$defaults = SmartCropRunner::ZENSALLY_DEFAULTS;
+	$warm = SmartCropRunner::computeCrop($binaryPath, $binVer, $imgPath, 640, 400, 400, 300, $cacheDir, 2043, $defaults, 30, 10, $ratios);
+	assertTrue($warm['ok'], 'warming preserves requested off-list crop');
+	$paths = SmartCropRunner::buildMetadataCachePaths($cacheDir, 2043, $imgPath, $binVer);
+	$rc = $paths['path'] . '.rects';
+	$oldCache = json_decode((string) file_get_contents($rc), true);
+	$savedRects = $oldCache['rects'] ?? [];
+	assertSame($ratios, array_keys($savedRects), 'both configured ratios were stored');
+	$expected = SmartCropRunner::computeCrop($binaryPath, $binVer, $imgPath, 640, 400, 320, 180, $cacheDir, 2043, $defaults);
+	// A non-existent executable proves that the ratio hit never starts the solver.
+	$hit = SmartCropRunner::computeCrop('/nonexistent/cli', $binVer, $imgPath, 640, 400, 320, 180, $cacheDir, 2043, $defaults, 30, 10, $ratios);
+	assertTrue($hit['ok'] && $hit['cacheHit'], 'cached ratio avoids the CLI');
+	assertSame($expected['rect'], $hit['rect'], 'cached ratio matches directly solved coordinates');
+	$changed = $defaults;
+	$changed['cropMode'] = 'maximal';
+	assertTrue(SmartCropRunner::computeCrop($binaryPath, $binVer, $imgPath, 640, 400, 320, 180, $cacheDir, 2043, $changed, 30, 10, $ratios)['ok'], 'solver change recomputes crops');
+	assertTrue(($oldCache['signature'] ?? null) !== (json_decode((string) file_get_contents($rc), true)['signature'] ?? null), 'solver change replaces the ratio cache');
+	SmartCropRunner::cleanupMetadataForImage($cacheDir, 2043, basename($imgPath));
+	assertTrue(!is_file($rc), 'image cleanup removes the ratio cache');
+	SmartCropRunner::cleanupMetadataForPage($cacheDir, 2043);
+
 	// Timeout enforcement check
 	if(is_executable('/bin/sleep')) {
 		$tStart = microtime(true);

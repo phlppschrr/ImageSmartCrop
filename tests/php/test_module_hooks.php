@@ -27,6 +27,10 @@ namespace ProcessWire {
 			return self::$wireInstance;
 		}
 
+		public function __call(string $name, array $args) {
+			return $this->{'___' . $name}(...$args);
+		}
+
 		public function __get(string $key) {
 			return $this->data[$key] ?? null;
 		}
@@ -245,6 +249,9 @@ SH;
 	$module->set('cropTimeout', 10);
 	$module->init();
 
+	$module->precomputeRatios = ['1920:1080', '16:9', '4:3'];
+
+
 	tAssert(count($module->hooks) === 6, 'init() registered all 6 ProcessWire lifecycle hooks');
 
 	// Create test JPEG inside simulated pagefiles dir
@@ -267,6 +274,14 @@ SH;
 	tAssert(!empty($opts1['suffix']) && SmartCropRunner::isSmartCropSuffix($opts1['suffix'][0]), 'first size(400,400) added sc<hash> suffix');
 	tAssert(str_starts_with($opts1['suffix'][0], 'sc') && !str_starts_with($opts1['suffix'][0], 'sco'), 'default call uses sc<hash> prefix');
 	$scSuffix = $opts1['suffix'][0];
+	tAssert($module->getPrecomputeRatios($pageimage) === ['16:9', '4:3'], 'runtime ratio list is normalized');
+	if(!$usingStub) {
+		$files = glob($module->getMetadataCacheDir() . '/p101/*.crop.json.rects');
+		tAssert(count($files) === 1, 'first eligible size precomputed one ratio cache');
+		$ratioCache = $files ? json_decode(file_get_contents($files[0]), true) : [];
+		tAssert(array_keys($ratioCache['rects'] ?? []) === ['16:9', '4:3'], 'only configured ratios were prepared');
+	}
+
 
 	// 2. Simulate existing cached variation on disk -> MUST NOT compute cropExtra (zero binary calls!)
 	$variationFile = "{$filesDir}/hero.400x400-{$scSuffix}.jpg";

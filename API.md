@@ -153,6 +153,27 @@ Return the absolute path to the module's bundled `bin/` directory.
 $binDir = $modules->get('ImageSmartCrop')->getModuleBinDir();
 ```
 
+## Precomputing crop ratios
+
+The module setting **Precompute Crop Ratios** accepts up to six positive `width:height` ratios. Equivalent ratios such as `1920:1080` and `16:9` share a cache entry. For a runtime-only override, set the module property before requesting any image variations:
+
+```php
+$modules->get('ImageSmartCrop')->precomputeRatios = ['16:9', '4:3', '1:1'];
+```
+
+For per-template choices, hook `ImageSmartCrop::getPrecomputeRatios(Pageimage $image)` in `site/ready.php`. The current list is in `$event->return`; replace it or append to it. Return an empty array to opt that image out.
+
+```php
+$wire->addHookAfter('ImageSmartCrop::getPrecomputeRatios', function (HookEvent $event) {
+    $image = $event->arguments(0);
+    if ($image->page->template->name === 'article') {
+        $event->return = ['16:9', '4:3'];
+    }
+});
+```
+
+The cache is populated on an uncached smart-crop request, not at upload time. A hit on an already-generated image variation skips precomputation as well as the solver. Crop coordinates use the module's normal solver settings; calls with different per-call settings still solve on demand. Image files are still created by ProcessWire only when requested. Invalid ratios are ignored. No Core hook or ModuleConfig change is needed.
+
 ## Hooks
 
 ### Hookable methods on `ImageSmartCrop`
@@ -269,7 +290,7 @@ $overrideSuffix = SmartCropRunner::computeVariationSuffix(
 );
 ```
 
-### computeCrop($binaryPath, $binaryVersion, $imagePath, $origWidth, $origHeight, $targetWidth, $targetHeight, $cacheBaseDir, $pageId, array $solverConfig, $analyzeTimeoutSec = 30, $cropTimeoutSec = 10)
+### computeCrop($binaryPath, $binaryVersion, $imagePath, $origWidth, $origHeight, $targetWidth, $targetHeight, $cacheBaseDir, $pageId, array $solverConfig, $analyzeTimeoutSec = 30, $cropTimeoutSec = 10, array $precomputeRatios = [])
 
 Compute a validated integer crop rectangle `['x' => int, 'y' => int, 'width' => int, 'height' => int]` relative to the EXIF-orientation-corrected source image, reusing the persistent `CropMetadata` cache and automatically recovering once from corrupted cache files.
 
