@@ -87,7 +87,7 @@ namespace {
 	$collect($fields);
 
 	$expected = array(
-		'binaryStatus', 'enabled', 'cropMode', 'customBinaryPath',
+		'binaryStatus', 'enabled', 'cropMode', 'precomputeRatios', 'customBinaryPath',
 		'band', 'cutWeight', 'thirdsWeight', 'horizonWeight',
 		'uncapturedWeight', 'areaWeight', 'zoomPadding', 'minScaleFloor',
 		'analyzeTimeout', 'cropTimeout', 'resetDefaults',
@@ -109,6 +109,7 @@ namespace {
 	// Verify Zensally defaults match sat_crop.rs
 	$expectedDefaults = array(
 		'cropMode' => 'minimal',
+		'precomputeRatios' => '',
 		'band' => 1,
 		'cutWeight' => 4.0,
 		'thirdsWeight' => 0.25,

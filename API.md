@@ -119,7 +119,7 @@ Inspect and resolve the active `smartcrop` binary path (either `customBinaryPath
 ```php
 $status = $modules->get('ImageSmartCrop')->resolveBinary(true);
 if($status['available']) {
-	echo $status['version']; // e.g. "smartcrop 0.1.0"
+	echo $status['version']; // e.g. "smartcrop 0.2.0"
 } else {
 	echo $status['error'];
 }
@@ -152,6 +152,31 @@ Return the absolute path to the module's bundled `bin/` directory.
 ```php
 $binDir = $modules->get('ImageSmartCrop')->getModuleBinDir();
 ```
+
+## Precomputing crop ratios
+
+The module setting **Precompute Crop Ratios** accepts up to six positive `width:height` ratios. Equivalent ratios such as `1920:1080` and `16:9` share a cache entry. To version the list with your project, define it in `site/config.php`:
+
+```php
+$config->imageSmartCrop = [
+    'precomputeRatios' => ['16:9', '4:3', '1:1'],
+];
+```
+
+This key overrides the module setting without saving anything to the database. Leave the key out to use the module setting; set it to `[]` to disable the default warm-up list. An image-specific hook can still override either source. The file-based configuration currently supports only `precomputeRatios`.
+
+For per-template choices, hook `ImageSmartCrop::getPrecomputeRatios(Pageimage $image)` in `site/ready.php`. The current list is in `$event->return`; replace it or append to it. Return an empty array to opt that image out.
+
+```php
+$wire->addHookAfter('ImageSmartCrop::getPrecomputeRatios', function (HookEvent $event) {
+    $image = $event->arguments(0);
+    if ($image->page->template->name === 'article') {
+        $event->return = ['16:9', '4:3'];
+    }
+});
+```
+
+The cache is populated on an uncached smart-crop request, not at upload time. A hit on an already-generated image variation skips precomputation as well as the solver. Crop coordinates use the module's normal solver settings; calls with different per-call settings still solve on demand. Image files are still created by ProcessWire only when requested. Invalid ratios are ignored. No ProcessWire Core changes are needed.
 
 ## Hooks
 
@@ -261,21 +286,21 @@ $ok = SmartCropRunner::shouldSmartCrop(800, 600, 'jpg', true, ['smartcrop' => tr
 Compute a deterministic 8-hex-character variation suffix (`sc<8-hex>` or `sco<8-hex>` when `$isOverride` is `true`). Maximal-only parameters are omitted from the hash when `cropMode` is `'minimal'`.
 
 ```php
-$suffix = SmartCropRunner::computeVariationSuffix(SmartCropRunner::ZENSALLY_DEFAULTS, 'smartcrop 0.1.0');
+$suffix = SmartCropRunner::computeVariationSuffix(SmartCropRunner::ZENSALLY_DEFAULTS, 'smartcrop 0.2.0');
 $overrideSuffix = SmartCropRunner::computeVariationSuffix(
 	array_merge(SmartCropRunner::ZENSALLY_DEFAULTS, ['cropMode' => 'maximal']),
-	'smartcrop 0.1.0',
+	'smartcrop 0.2.0',
 	true
 );
 ```
 
-### computeCrop($binaryPath, $binaryVersion, $imagePath, $origWidth, $origHeight, $targetWidth, $targetHeight, $cacheBaseDir, $pageId, array $solverConfig, $analyzeTimeoutSec = 30, $cropTimeoutSec = 10)
+### computeCrop($binaryPath, $binaryVersion, $imagePath, $origWidth, $origHeight, $targetWidth, $targetHeight, $cacheBaseDir, $pageId, array $solverConfig, $analyzeTimeoutSec = 30, $cropTimeoutSec = 10, array $precomputeRatios = [])
 
 Compute a validated integer crop rectangle `['x' => int, 'y' => int, 'width' => int, 'height' => int]` relative to the EXIF-orientation-corrected source image, reusing the persistent `CropMetadata` cache and automatically recovering once from corrupted cache files.
 
 ```php
 $res = SmartCropRunner::computeCrop(
-	$binaryPath, 'smartcrop 0.1.0', $imagePath, 2400, 1600, 800, 600,
+	$binaryPath, 'smartcrop 0.2.0', $imagePath, 2400, 1600, 800, 600,
 	$cacheDir, 1024, SmartCropRunner::ZENSALLY_DEFAULTS
 );
 ```

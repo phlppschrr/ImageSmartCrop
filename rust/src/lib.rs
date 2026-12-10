@@ -16,7 +16,7 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbIma
 use zensally::metadata::CROP_METADATA_VERSION;
 use zensally::sat_crop::{SatCropConfig, SatCropMode};
 use zensally::{CropMetadata, CropRect, ImageRef, PixelFormat};
-use zensally_tract::CropAnalyzerV2;
+use zensally_micro::CropAnalyzerV2;
 
 /// Maximum accepted image file size on disk (128 MiB).
 pub const MAX_IMAGE_FILE_BYTES: u64 = 128 * 1024 * 1024;

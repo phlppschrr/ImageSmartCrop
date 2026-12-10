@@ -8,7 +8,7 @@
 
 $info = array(
 	'title' => 'ImageSmartCrop',
-	'version' => '0.1.1',
+	'version' => '0.1.2',
 	'summary' => 'Automatic content-aware smart cropping for ProcessWire using a local Zensally CropAnalyzerV2 CLI binary.',
 	'author' => 'ImageSmartCrop Contributors',
 	'href' => 'https://github.com/phlppschrr/ImageSmartCrop',

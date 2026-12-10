@@ -1,6 +1,6 @@
 [package]
 name = "smartcrop"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.91"
 license = "AGPL-3.0-only"
@@ -13,10 +13,9 @@ name = "smartcrop"
 path = "src/main.rs"
 
 [dependencies]
-# Pinned reproducible commit of imazen/zensally (v0.2.0 + SIMD improvements)
-# Only enable the required `std` and `analyzer_v2` (YuNet + MicroSalNet v3 + SelfieSeg) features.
-zensally = { git = "https://github.com/imazen/zensally.git", rev = "137abc9be10d225edbd6e6c7d6f3ddc13e06ab2f", default-features = false, features = ["std"] }
-zensally-tract = { git = "https://github.com/imazen/zensally.git", rev = "137abc9be10d225edbd6e6c7d6f3ddc13e06ab2f", default-features = false, features = ["analyzer_v2"] }
+# The published micro backend includes all three CropAnalyzerV2 models; no ONNX runtime.
+zensally = "=0.2.0"
+zensally-micro = "=0.2.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 
