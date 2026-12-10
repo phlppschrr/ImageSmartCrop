@@ -250,6 +250,9 @@ mv "${TMP_BASE}/macx64.real" "${BIN_TEST_DIR}/smartcrop-macos-x86_64"
 # ---------------------------------------------------------------------------
 # 4. .gitignore, .gitattributes & release archive packaging verification
 # ---------------------------------------------------------------------------
+# An ignore rule does not remove previously tracked binaries from a real checkout.
+assert_fail "source repository contains no legacy release binary" git -C "$REPO_ROOT" ls-files --error-unmatch -- 'bin/smartcrop-*'
+
 # Copy dummy binaries into mock repo bin/ to confirm .gitignore prevents tracking them!
 for art in "${ARTIFACTS[@]}"; do
   cp "${BIN_TEST_DIR}/${art}" "${MOCK_REPO}/bin/${art}"

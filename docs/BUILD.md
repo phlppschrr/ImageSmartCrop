@@ -93,7 +93,7 @@ panic = "abort"
 
 ### Prerequisites
 
-- **Rust >= 1.91** (required by `zensally` / `tract-onnx 0.23`, Rust 2024 edition)
+- **Rust >= 1.91** (Zensally 0.2.0 minimum; Rust 2024 edition)
 - Reproducible pinned dependency lockfile: `rust/Cargo.lock`
 
 ### Target Matrix

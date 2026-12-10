@@ -9,7 +9,7 @@ use smartcrop::{
 };
 use zensally::sat_crop::{SatCropConfig, SatCropMode, solve_crop_sat};
 use zensally::{ImageRef, PixelFormat};
-use zensally_tract::CropAnalyzerV2;
+use zensally_micro::CropAnalyzerV2;
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(

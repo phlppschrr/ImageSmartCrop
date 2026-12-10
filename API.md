@@ -119,7 +119,7 @@ Inspect and resolve the active `smartcrop` binary path (either `customBinaryPath
 ```php
 $status = $modules->get('ImageSmartCrop')->resolveBinary(true);
 if($status['available']) {
-	echo $status['version']; // e.g. "smartcrop 0.1.0"
+	echo $status['version']; // e.g. "smartcrop 0.2.0"
 } else {
 	echo $status['error'];
 }
@@ -261,10 +261,10 @@ $ok = SmartCropRunner::shouldSmartCrop(800, 600, 'jpg', true, ['smartcrop' => tr
 Compute a deterministic 8-hex-character variation suffix (`sc<8-hex>` or `sco<8-hex>` when `$isOverride` is `true`). Maximal-only parameters are omitted from the hash when `cropMode` is `'minimal'`.
 
 ```php
-$suffix = SmartCropRunner::computeVariationSuffix(SmartCropRunner::ZENSALLY_DEFAULTS, 'smartcrop 0.1.0');
+$suffix = SmartCropRunner::computeVariationSuffix(SmartCropRunner::ZENSALLY_DEFAULTS, 'smartcrop 0.2.0');
 $overrideSuffix = SmartCropRunner::computeVariationSuffix(
 	array_merge(SmartCropRunner::ZENSALLY_DEFAULTS, ['cropMode' => 'maximal']),
-	'smartcrop 0.1.0',
+	'smartcrop 0.2.0',
 	true
 );
 ```
@@ -275,7 +275,7 @@ Compute a validated integer crop rectangle `['x' => int, 'y' => int, 'width' => 
 
 ```php
 $res = SmartCropRunner::computeCrop(
-	$binaryPath, 'smartcrop 0.1.0', $imagePath, 2400, 1600, 800, 600,
+	$binaryPath, 'smartcrop 0.2.0', $imagePath, 2400, 1600, 800, 600,
 	$cacheDir, 1024, SmartCropRunner::ZENSALLY_DEFAULTS
 );
 ```

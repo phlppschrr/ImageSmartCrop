@@ -1,6 +1,6 @@
 # ImageSmartCrop for ProcessWire
 
-**Automatic, local, content-aware smart cropping for ProcessWire CMS** — powered by [Zensally](https://github.com/imazen/zensally) `CropAnalyzerV2`.
+**Automatic, local, content-aware smart cropping for ProcessWire CMS** — powered by [Zensally 0.2.0](https://github.com/imazen/zensally/releases/tag/v0.2.0) `CropAnalyzerV2` using its published, tract-free `zensally-micro` backend.
 
 `ImageSmartCrop` transparently calculates aesthetically strong crop rectangles whenever ProcessWire resizes an image to a target aspect ratio and no manual ProcessWire focus point or explicit cropping directive has been set.
 
@@ -185,7 +185,7 @@ All module settings use standard ProcessWire Inputfields and default directly to
 
 ### Advanced Zensally Solver Parameters
 
-Verified directly against `imazen/zensally` (`crates/zensally/src/sat_crop.rs`, commit `137abc9be10d225edbd6e6c7d6f3ddc13e06ab2f`):
+Verified directly against `imazen/zensally` (`crates/zensally/src/sat_crop.rs`, commit `e99d537593d180ef78434afc1cfcb5e34a0af924`):
 
 | Parameter | CLI Flag | Mode Scope | Zensally Default | Effect |
 |---|---|---|---:|---|
@@ -293,17 +293,18 @@ Supported `--ratio` formats: `W:H` (`16:9`, `4:3`, `800:600`), `WxH` (`800x600`)
 
 ## Measured Linux `x86_64-unknown-linux-musl` Metrics
 
-Measured locally on Linux x86-64 with the statically linked release binary (`tests/bench_linux.py`, 2400×1600 JPEG):
+Compared the v0.1.1 release binary (`smartcrop 0.1.0`) with `smartcrop 0.2.0` on one Linux x86-64 cloud VM. Both are stripped, static musl builds. We used the eight JPEG photos in [Zensally's tagged test set](https://github.com/imazen/zensally/tree/v0.2.0/test_data), six target ratios (`16:9`, `4:3`, `1:1`, `9:16`, `3:1`, `1:3`) and both modes. Each call started a new CLI process. After one warm-up, we alternated versions for five measured repetitions per case. These medians describe this machine and image set, not a hosting guarantee.
 
-| Metric | Measured Value |
-|---|---|
-| Static musl binary size (stripped, 3 models embedded) | `22.20 MiB` (`23,277,624` bytes) |
-| First CLI `analyze` call (startup + JPEG decode + model init + inference) | `~671–760 ms` |
-| Subsequent `crop` call from cached `64×48` JSON metadata (`12.6 KB`) | `~9.6–10.2 ms` avg |
-| Peak process RSS memory (`analyze`) | `~59–68 MiB` |
-| Cached ProcessWire variation hit | `0` CLI invocations |
+| Metric | Previous | Updated |
+|---|---:|---:|
+| Linux x86-64 binary size | 22.20 MiB | 3.26 MiB |
+| `analyze` (decode + init + inference, 40 calls/version) | 261.6 ms | 101.9 ms |
+| `crop` from existing metadata (480 calls/version) | 3.23 ms | 4.28 ms |
+| Peak RSS per `analyze` process (median) | 55.6 MiB | 48.3 MiB |
 
-**Direct vs. `CropMetadata` parity note:** Because Zensally's `CropMetadata` stores `u8`-quantized `64×48` cue planes, spot checks comparing direct `CropAnalyzerV2::build_integral_map()` against serialized `CropMetadata::to_json()`/`from_json()` showed near-exact parity in `Minimal` mode (`IoU 0.91–1.00`, exact pixel matches on `4:3` and `1:1`) and occasional single-step zoom-ladder shifts in `Maximal` mode (`IoU 0.69–0.90`) on near-tied zoom candidates. Full `64×48` metadata resolution is retained by default (not reduced to `32×24`).
+All 96 paired crop rectangles matched exactly. The faster path is analyzing a new image; deriving a rectangle from cached metadata was about 1 ms slower here. An existing ProcessWire variation needs neither step. The three embedded model files are unchanged. The new CLI version deliberately invalidates analysis and variation keys on first use; expect a one-time regeneration, not an on-disk migration.
+
+**Direct vs. `CropMetadata` parity note:** Because Zensally's `CropMetadata` stores `u8`-quantized `64×48` cue planes, spot checks comparing direct `CropAnalyzerV2::build_integral_map()` against serialized `CropMetadata::to_json()`/`from_json()` in the previous implementation showed near-exact parity in `Minimal` mode (`IoU 0.91–1.00`, exact pixel matches on `4:3` and `1:1`) and occasional single-step zoom-ladder shifts in `Maximal` mode (`IoU 0.69–0.90`) on near-tied zoom candidates. Full `64×48` metadata resolution is retained by default (not reduced to `32×24`).
 
 ---
 
