@@ -316,7 +316,11 @@ class ImageSmartCrop extends WireData implements Module, ConfigurableModule {
 	 * @return string[]
 	 */
 	public function ___getPrecomputeRatios(Pageimage $image): array {
-		return SmartCropRunner::normalizePrecomputeRatios($this->precomputeRatios);
+		$siteConfig = $this->wire()->config->imageSmartCrop ?? null;
+		$ratios = is_array($siteConfig) && array_key_exists('precomputeRatios', $siteConfig)
+			? $siteConfig['precomputeRatios']
+			: $this->precomputeRatios;
+		return SmartCropRunner::normalizePrecomputeRatios($ratios);
 	}
 
 	/**

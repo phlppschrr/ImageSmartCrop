@@ -185,7 +185,13 @@ All module settings use standard ProcessWire Inputfields and default directly to
 
 ### Optional: precompute common crop ratios
 
-Set **Precompute Crop Ratios** to a comma-separated list such as `16:9, 4:3, 1:1` (maximum six distinct ratios). The first uncached smart crop prepares these rectangles from the same existing image analysis. It does not generate resized files or run a background job. Later sizes with the same ratio reuse the coordinates; unlisted ratios still work on demand. Leave the field blank for the original behavior. See [the API reference](API.md#precomputing-crop-ratios) for per-template overrides.
+Enter up to six ratios (e.g. `16:9, 4:3, 1:1`) under **Precompute Crop Ratios**, or override the setting in `site/config.php`:
+
+```php
+$config->imageSmartCrop = ['precomputeRatios' => ['16:9', '4:3', '1:1']];
+```
+
+The first uncached smart crop prepares coordinates, not resized files. An empty list disables precomputation. See [the API reference](API.md#precomputing-crop-ratios) for per-template overrides.
 
 ### Advanced Zensally Solver Parameters
 

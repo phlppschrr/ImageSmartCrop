@@ -155,11 +155,15 @@ $binDir = $modules->get('ImageSmartCrop')->getModuleBinDir();
 
 ## Precomputing crop ratios
 
-The module setting **Precompute Crop Ratios** accepts up to six positive `width:height` ratios. Equivalent ratios such as `1920:1080` and `16:9` share a cache entry. For a runtime-only override, set the module property before requesting any image variations:
+The module setting **Precompute Crop Ratios** accepts up to six positive `width:height` ratios. Equivalent ratios such as `1920:1080` and `16:9` share a cache entry. To version the list with your project, define it in `site/config.php`:
 
 ```php
-$modules->get('ImageSmartCrop')->precomputeRatios = ['16:9', '4:3', '1:1'];
+$config->imageSmartCrop = [
+    'precomputeRatios' => ['16:9', '4:3', '1:1'],
+];
 ```
+
+This key overrides the module setting without saving anything to the database. Leave the key out to use the module setting; set it to `[]` to disable the default warm-up list. An image-specific hook can still override either source. The file-based configuration currently supports only `precomputeRatios`.
 
 For per-template choices, hook `ImageSmartCrop::getPrecomputeRatios(Pageimage $image)` in `site/ready.php`. The current list is in `$event->return`; replace it or append to it. Return an empty array to opt that image out.
 
@@ -172,7 +176,7 @@ $wire->addHookAfter('ImageSmartCrop::getPrecomputeRatios', function (HookEvent $
 });
 ```
 
-The cache is populated on an uncached smart-crop request, not at upload time. A hit on an already-generated image variation skips precomputation as well as the solver. Crop coordinates use the module's normal solver settings; calls with different per-call settings still solve on demand. Image files are still created by ProcessWire only when requested. Invalid ratios are ignored. No Core hook or ModuleConfig change is needed.
+The cache is populated on an uncached smart-crop request, not at upload time. A hit on an already-generated image variation skips precomputation as well as the solver. Crop coordinates use the module's normal solver settings; calls with different per-call settings still solve on demand. Image files are still created by ProcessWire only when requested. Invalid ratios are ignored. No ProcessWire Core changes are needed.
 
 ## Hooks
 

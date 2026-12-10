@@ -107,7 +107,7 @@ class ImageSmartCropConfig extends ModuleConfig {
 		$fRatios->name = 'precomputeRatios';
 		$fRatios->label = 'Precompute Crop Ratios';
 		$fRatios->description = 'Optional: prepare crop coordinates with the first smart crop of an image. This does not create resized image files.';
-		$fRatios->notes = 'Example: 16:9, 4:3, 1:1. Up to six distinct ratios. Leave empty to compute crops on demand.';
+		$fRatios->notes = 'Example: 16:9, 4:3, 1:1. Up to six distinct ratios. A list in site/config.php takes precedence. Otherwise, leave empty to compute crops on demand.';
 		$fsBasic->add($fRatios);
 
 		/** @var InputfieldText $fCustomPath */

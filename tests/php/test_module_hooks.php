@@ -275,6 +275,14 @@ SH;
 	tAssert(str_starts_with($opts1['suffix'][0], 'sc') && !str_starts_with($opts1['suffix'][0], 'sco'), 'default call uses sc<hash> prefix');
 	$scSuffix = $opts1['suffix'][0];
 	tAssert($module->getPrecomputeRatios($pageimage) === ['16:9', '4:3'], 'runtime ratio list is normalized');
+	$wire->config->imageSmartCrop = ['unrelated' => true];
+	tAssert($module->getPrecomputeRatios($pageimage) === ['16:9', '4:3'], 'missing file config key keeps the module setting');
+	$wire->config->imageSmartCrop = ['precomputeRatios' => ['3:2', '6:4']];
+	tAssert($module->getPrecomputeRatios($pageimage) === ['3:2'], 'config file ratio list replaces and normalizes the module setting');
+	$wire->config->imageSmartCrop = ['precomputeRatios' => []];
+	tAssert($module->getPrecomputeRatios($pageimage) === [], 'explicit empty file list opts out');
+	tAssert($module->precomputeRatios === ['1920:1080', '16:9', '4:3'], 'config file leaves the module setting unchanged');
+	unset($wire->config->imageSmartCrop);
 	if(!$usingStub) {
 		$files = glob($module->getMetadataCacheDir() . '/p101/*.crop.json.rects');
 		tAssert(count($files) === 1, 'first eligible size precomputed one ratio cache');
