@@ -27,6 +27,10 @@ namespace ProcessWire {
 			return self::$wireInstance;
 		}
 
+		public function __call(string $name, array $args) {
+			return $this->{'___' . $name}(...$args);
+		}
+
 		public function __get(string $key) {
 			return $this->data[$key] ?? null;
 		}
@@ -245,6 +249,9 @@ SH;
 	$module->set('cropTimeout', 10);
 	$module->init();
 
+	$module->precomputeRatios = ['1920:1080', '16:9', '4:3'];
+
+
 	tAssert(count($module->hooks) === 6, 'init() registered all 6 ProcessWire lifecycle hooks');
 
 	// Create test JPEG inside simulated pagefiles dir
@@ -267,6 +274,22 @@ SH;
 	tAssert(!empty($opts1['suffix']) && SmartCropRunner::isSmartCropSuffix($opts1['suffix'][0]), 'first size(400,400) added sc<hash> suffix');
 	tAssert(str_starts_with($opts1['suffix'][0], 'sc') && !str_starts_with($opts1['suffix'][0], 'sco'), 'default call uses sc<hash> prefix');
 	$scSuffix = $opts1['suffix'][0];
+	tAssert($module->getPrecomputeRatios($pageimage) === ['16:9', '4:3'], 'runtime ratio list is normalized');
+	$wire->config->imageSmartCrop = ['unrelated' => true];
+	tAssert($module->getPrecomputeRatios($pageimage) === ['16:9', '4:3'], 'missing file config key keeps the module setting');
+	$wire->config->imageSmartCrop = ['precomputeRatios' => ['3:2', '6:4']];
+	tAssert($module->getPrecomputeRatios($pageimage) === ['3:2'], 'config file ratio list replaces and normalizes the module setting');
+	$wire->config->imageSmartCrop = ['precomputeRatios' => []];
+	tAssert($module->getPrecomputeRatios($pageimage) === [], 'explicit empty file list opts out');
+	tAssert($module->precomputeRatios === ['1920:1080', '16:9', '4:3'], 'config file leaves the module setting unchanged');
+	unset($wire->config->imageSmartCrop);
+	if(!$usingStub) {
+		$files = glob($module->getMetadataCacheDir() . '/p101/*.crop.json.rects');
+		tAssert(count($files) === 1, 'first eligible size precomputed one ratio cache');
+		$ratioCache = $files ? json_decode(file_get_contents($files[0]), true) : [];
+		tAssert(array_keys($ratioCache['rects'] ?? []) === ['16:9', '4:3'], 'only configured ratios were prepared');
+	}
+
 
 	// 2. Simulate existing cached variation on disk -> MUST NOT compute cropExtra (zero binary calls!)
 	$variationFile = "{$filesDir}/hero.400x400-{$scSuffix}.jpg";
@@ -339,6 +362,29 @@ SH;
 	tAssert(isset($optsDisabledOptIn['cropExtra']) && count($optsDisabledOptIn['cropExtra']) === 4, 'enabled=0 still allows explicit per-call smartcrop opt-in');
 	tAssert(!empty($optsDisabledOptIn['suffix']) && str_starts_with($optsDisabledOptIn['suffix'][0], 'sco'), 'enabled=0 opt-in attaches sco<hash> suffix');
 	$module->set('enabled', 1);
+
+	// The site config overrides only specified runtime keys; it never mutates admin settings.
+	$fileSolver = [
+		'cropMode' => 'maximal', 'band' => 3, 'cutWeight' => 0.0, 'thirdsWeight' => 0.4,
+		'horizonWeight' => 0.75, 'uncapturedWeight' => 2.5, 'areaWeight' => 0.2,
+		'zoomPadding' => 0.8, 'minScaleFloor' => 0.4,
+	];
+	$module->customBinaryPath = '/not-a-real-binary';
+	$wire->config->imageSmartCrop = $fileSolver + ['enabled' => false, 'customBinaryPath' => $binaryPath, 'analyzeTimeout' => 12, 'cropTimeout' => 4];
+	tAssert($module->getSolverConfig() === $fileSolver, 'all solver keys honor site config, including zero');
+	tAssert($module->resolveBinary(false)['path'] === realpath($binaryPath), 'binary resolution uses the site config before the saved path');
+	$ev = new HookEvent($pageimage, [360, 360, []]);
+	$module->hookBeforePageimageSize($ev);
+	tAssert($ev->arguments(2) === [], 'site config can disable automatic crops despite the saved enabled setting');
+	$ev = new HookEvent($pageimage, [360, 360, ['smartcrop' => true]]);
+	$module->hookBeforePageimageSize($ev);
+	tAssert(!empty($ev->arguments(2)['cropExtra']), 'explicit opt-in still uses the configured binary with site enabled=false');
+	$getSetting = new \ReflectionMethod($module, 'getRuntimeSetting');
+	$getSetting->setAccessible(true);
+	tAssert($getSetting->invoke($module, 'analyzeTimeout') === 12 && $getSetting->invoke($module, 'cropTimeout') === 4, 'both timeout settings use site config');
+	tAssert($module->enabled === 1 && $module->cropMode === 'minimal' && $module->customBinaryPath === '/not-a-real-binary', 'site settings do not mutate saved properties');
+	unset($wire->config->imageSmartCrop);
+	$module->customBinaryPath = $binaryPath;
 
 	// 4. Proportional width(400) -> MUST leave options untouched
 	$evProp = new HookEvent($pageimage, [400, 0, []]);

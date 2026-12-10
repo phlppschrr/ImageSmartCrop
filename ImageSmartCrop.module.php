@@ -11,6 +11,7 @@ require_once __DIR__ . '/SmartCropRunner.php';
  * caching to ProcessWire's native ImageSizer / GD / IMagick engines.
  *
  * @property int|bool $enabled
+ * @property string|array $precomputeRatios
  * @property string $cropMode
  * @property string $customBinaryPath
  * @property int $band
@@ -24,6 +25,8 @@ require_once __DIR__ . '/SmartCropRunner.php';
  * @property int $analyzeTimeout
  * @property int $cropTimeout
  * @property int|bool $resetDefaults
+ *
+ * @method array getPrecomputeRatios(Pageimage $image)
  *
  * @license MIT
  */
@@ -68,7 +71,7 @@ class ImageSmartCrop extends WireData implements Module, ConfigurableModule {
 			: array('explicit' => false, 'enabled' => null, 'overrides' => array());
 
 		$explicitEnable = $scOpt['explicit'] && $scOpt['enabled'] === true;
-		if(!$this->enabled && !$explicitEnable) {
+		if(!$this->getRuntimeSetting('enabled') && !$explicitEnable) {
 			return;
 		}
 
@@ -152,8 +155,9 @@ class ImageSmartCrop extends WireData implements Module, ConfigurableModule {
 			$this->getMetadataCacheDir(),
 			$pageId,
 			$solverConfig,
-			max(5, (int) ($this->analyzeTimeout ?: 30)),
-			max(2, (int) ($this->cropTimeout ?: 10))
+			max(5, (int) ($this->getRuntimeSetting('analyzeTimeout') ?: 30)),
+			max(2, (int) ($this->getRuntimeSetting('cropTimeout') ?: 10)),
+			$isOverride ? [] : SmartCropRunner::normalizePrecomputeRatios($this->getPrecomputeRatios($image))
 		);
 
 		if(!$result['ok'] || $result['rect'] === null) {
@@ -306,6 +310,25 @@ class ImageSmartCrop extends WireData implements Module, ConfigurableModule {
 	}
 
 	/**
+	 * Ratios to precompute for this image with the module's normal solver settings.
+	 * An after hook may filter or replace this list for an image, field or page.
+	 *
+	 * @return string[]
+	 */
+	public function ___getPrecomputeRatios(Pageimage $image): array {
+		return SmartCropRunner::normalizePrecomputeRatios($this->getRuntimeSetting('precomputeRatios'));
+	}
+
+	/**
+	 * Resolve a known runtime setting without changing the editable module data.
+	 * The caller supplies only supported setting names; administrative actions such as resetDefaults are not read here.
+	 */
+	private function getRuntimeSetting(string $key): mixed {
+		$siteConfig = $this->wire()->config->imageSmartCrop ?? null;
+		return is_array($siteConfig) && array_key_exists($key, $siteConfig) ? $siteConfig[$key] : $this->get($key);
+	}
+
+	/**
 	 * Return the persistent metadata cache directory inside ProcessWire's non-public cache root.
 	 */
 	public function getMetadataCacheDir(): string {
@@ -325,7 +348,7 @@ class ImageSmartCrop extends WireData implements Module, ConfigurableModule {
 	public function resolveBinary(bool $probeVersion = false): array {
 		return SmartCropRunner::inspectBinary(
 			$this->getModuleBinDir(),
-			(string) ($this->customBinaryPath ?? ''),
+			(string) ($this->getRuntimeSetting('customBinaryPath') ?? ''),
 			$probeVersion,
 			$this->getMetadataCacheDir()
 		);
@@ -335,17 +358,11 @@ class ImageSmartCrop extends WireData implements Module, ConfigurableModule {
 	 * Return current module solver configuration normalized against Zensally defaults.
 	 */
 	public function getSolverConfig(): array {
-		return SmartCropRunner::normalizeSolverConfig(array(
-			'cropMode' => $this->cropMode,
-			'band' => $this->band,
-			'cutWeight' => $this->cutWeight,
-			'thirdsWeight' => $this->thirdsWeight,
-			'horizonWeight' => $this->horizonWeight,
-			'uncapturedWeight' => $this->uncapturedWeight,
-			'areaWeight' => $this->areaWeight,
-			'zoomPadding' => $this->zoomPadding,
-			'minScaleFloor' => $this->minScaleFloor,
-		));
+		$settings = [];
+		foreach(array_keys(SmartCropRunner::ZENSALLY_DEFAULTS) as $key) {
+			$settings[$key] = $this->getRuntimeSetting($key);
+		}
+		return SmartCropRunner::normalizeSolverConfig($settings);
 	}
 
 	/**

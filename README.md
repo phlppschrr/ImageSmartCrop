@@ -183,6 +183,20 @@ All module settings use standard ProcessWire Inputfields and default directly to
   - `Maximal` — Zooms tightly onto the primary detected subject/face with configurable padding.
 - **Custom Binary Path**: Optional absolute path to the `smartcrop` binary (overrides auto-detection in `bin/`).
 
+### Optional: configure the module in `site/config.php`
+
+Set only the values you want to override. Unspecified values still come from the module settings in the admin.
+
+```php
+$config->imageSmartCrop = [
+    'cropMode' => 'maximal',
+    'customBinaryPath' => '/absolute/path/to/smartcrop',
+    'precomputeRatios' => ['16:9', '4:3', '1:1'],
+];
+```
+
+You can also configure ratios in the admin under **Precompute Crop Ratios** (up to six). The first uncached smart crop prepares coordinates, not resized files. An empty list disables precomputation. See the [complete list of settings](API.md#properties) and [per-template hook](API.md#precomputing-crop-ratios).
+
 ### Advanced Zensally Solver Parameters
 
 Verified directly against `imazen/zensally` (`crates/zensally/src/sat_crop.rs`, commit `e99d537593d180ef78434afc1cfcb5e34a0af924`):

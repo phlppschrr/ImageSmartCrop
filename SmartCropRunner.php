@@ -666,6 +666,34 @@ class SmartCropRunner {
 	}
 
 	/**
+	 * Canonical width:height ratios. Equivalent ratios share a key even across output sizes.
+	 *
+	 * @return string[]
+	 */
+	public static function normalizePrecomputeRatios(mixed $value): array {
+		$tokens = is_array($value) ? $value : (is_string($value) ? preg_split('/[\s,]+/', trim($value)) : []);
+		$ratios = [];
+		foreach($tokens ?: [] as $token) {
+			if(!is_string($token) || !preg_match('/^([1-9][0-9]{0,5}):([1-9][0-9]{0,5})$/D', $token, $m)) continue;
+			$w = (int) $m[1];
+			$h = (int) $m[2];
+			if($w > $h * 100 || $h > $w * 100) continue;
+			$ratios[self::ratioKey($w, $h)] = true;
+			if(count($ratios) === 6) break;
+		}
+		return array_keys($ratios);
+	}
+
+	private static function ratioKey(int $width, int $height): string {
+		$a = $width;
+		$b = $height;
+		while($b !== 0) {
+			[$a, $b] = [$b, $a % $b];
+		}
+		return intdiv($width, $a) . ':' . intdiv($height, $a);
+	}
+
+	/**
 	 * Build the argument array for `smartcrop crop ...` (zero shell interpolation).
 	 * Only explicitly non-default solver overrides are passed on top of Zensally defaults.
 	 *
@@ -974,6 +1002,7 @@ class SmartCropRunner {
 					if($oldFile !== $cacheFile) {
 						@unlink($oldFile);
 					}
+					@unlink($oldFile . '.rects');
 				}
 			}
 
@@ -1007,11 +1036,16 @@ class SmartCropRunner {
 		int $pageId,
 		array $solverConfig,
 		int $analyzeTimeoutSec = 30,
-		int $cropTimeoutSec = 10
+		int $cropTimeoutSec = 10,
+		array $precomputeRatios = []
 	): array {
 		if($origWidth <= 0 || $origHeight <= 0 || $targetWidth <= 0 || $targetHeight <= 0) {
 			return array('ok' => false, 'rect' => null, 'cacheHit' => false, 'error' => 'Invalid source or target dimensions.');
 		}
+
+		$precomputeRatios = self::normalizePrecomputeRatios($precomputeRatios);
+		$key = $precomputeRatios ? self::ratioKey($targetWidth, $targetHeight) : '';
+		$signature = $precomputeRatios ? hash('sha256', serialize([$origWidth, $origHeight, self::normalizeSolverConfig($solverConfig)])) : '';
 
 		for($attempt = 0; $attempt < 2; $attempt++) {
 			$meta = self::ensureMetadataCache(
@@ -1026,42 +1060,73 @@ class SmartCropRunner {
 				return array('ok' => false, 'rect' => null, 'cacheHit' => false, 'error' => $meta['error']);
 			}
 
-			$args = self::buildCropArgs(
-				$binaryPath,
-				$meta['path'],
-				$origWidth,
-				$origHeight,
-				$targetWidth,
-				$targetHeight,
-				$solverConfig
-			);
-
-			$exec = self::runCommand($args, $cropTimeoutSec, 65536);
-			if(!$exec['timedOut'] && $exec['exitCode'] === 0) {
-				$decoded = json_decode(trim($exec['stdout']), true);
-				if(!is_array($decoded)) {
-					return array('ok' => false, 'rect' => null, 'cacheHit' => $meta['cacheHit'], 'error' => 'smartcrop crop returned non-JSON output.');
+			$cache = $precomputeRatios ? $meta['path'] . '.rects' : null;
+			$saved = $cache !== null ? json_decode((string) @file_get_contents($cache, false, null, 0, 4096), true) : null;
+			$rects = ($saved['signature'] ?? null) === $signature && is_array($saved['rects'] ?? null)
+				? array_intersect_key($saved['rects'], array_flip($precomputeRatios)) : [];
+			$cachedRect = $rects[$key] ?? null;
+			$rect = is_array($cachedRect)
+				? self::validateCropRect($cachedRect, $origWidth, $origHeight, $targetWidth, $targetHeight) : null;
+			$solved = $rect === null
+				? self::solveCrop($binaryPath, $meta['path'], $origWidth, $origHeight, $targetWidth, $targetHeight, $solverConfig, $cropTimeoutSec)
+				: ['rect' => $rect, 'error' => null, 'processFailed' => false];
+			if($solved['rect'] !== null) {
+				if($cache !== null) {
+					if(in_array($key, $precomputeRatios, true)) $rects[$key] = $solved['rect'];
+					if($rects !== ($saved['rects'] ?? null) || count($rects) < count($precomputeRatios)) {
+						self::warmRatioCache($cache, $signature, $rects, $precomputeRatios, $binaryPath, $meta['path'], $origWidth, $origHeight, $solverConfig);
+					}
 				}
-
-				$rect = self::validateCropRect($decoded, $origWidth, $origHeight, $targetWidth, $targetHeight);
-				if($rect === null) {
-					return array('ok' => false, 'rect' => null, 'cacheHit' => $meta['cacheHit'], 'error' => 'smartcrop crop returned out-of-bounds or invalid aspect crop coordinates.');
-				}
-
-				return array('ok' => true, 'rect' => $rect, 'cacheHit' => $meta['cacheHit'], 'error' => null);
+				return ['ok' => true, 'rect' => $solved['rect'], 'cacheHit' => $meta['cacheHit'], 'error' => null];
 			}
 
 			// If a cached metadata file failed to parse, evict it and retry analysis once.
-			if($meta['cacheHit'] && $attempt === 0) {
+			if($solved['processFailed'] && $meta['cacheHit'] && $attempt === 0) {
+				@unlink($meta['path'] . '.rects');
 				@unlink($meta['path']);
 				continue;
 			}
 
-			$detail = $exec['error'] ?? ($exec['stderr'] !== '' ? $exec['stderr'] : "exit code {$exec['exitCode']}");
-			return array('ok' => false, 'rect' => null, 'cacheHit' => $meta['cacheHit'], 'error' => "smartcrop crop failed: {$detail}");
+			return ['ok' => false, 'rect' => null, 'cacheHit' => $meta['cacheHit'], 'error' => $solved['error']];
 		}
 
 		return array('ok' => false, 'rect' => null, 'cacheHit' => false, 'error' => 'smartcrop crop failed after retry.');
+	}
+
+	private static function solveCrop(
+		string $binary, string $metadata, int $width, int $height,
+		int $targetWidth, int $targetHeight, array $solverConfig, int $timeout
+	): array {
+		$args = self::buildCropArgs($binary, $metadata, $width, $height, $targetWidth, $targetHeight, $solverConfig);
+		$exec = self::runCommand($args, $timeout, 65536);
+		if($exec['timedOut'] || $exec['exitCode'] !== 0) {
+			$detail = $exec['error'] ?? ($exec['stderr'] !== '' ? $exec['stderr'] : "exit code {$exec['exitCode']}");
+			return ['rect' => null, 'error' => "smartcrop crop failed: {$detail}", 'processFailed' => true];
+		}
+		$decoded = json_decode(trim($exec['stdout']), true);
+		$rect = is_array($decoded) ? self::validateCropRect($decoded, $width, $height, $targetWidth, $targetHeight) : null;
+		$error = !is_array($decoded) ? 'smartcrop crop returned non-JSON output.' : 'smartcrop crop returned out-of-bounds or invalid aspect crop coordinates.';
+		return ['rect' => $rect, 'error' => $rect === null ? $error : null, 'processFailed' => false];
+	}
+
+	private static function warmRatioCache(
+		string $file, string $signature, array $rects, array $ratios,
+		string $binary, string $metadata, int $width, int $height, array $solverConfig
+	): void {
+		// Best effort: never let warming a different ratio block the requested crop on failure.
+		foreach($ratios as $ratio) {
+			[$w, $h] = array_map('intval', explode(':', $ratio));
+			$stored = $rects[$ratio] ?? null;
+			if(is_array($stored) && self::validateCropRect($stored, $width, $height, $w, $h) !== null) continue;
+			$solved = self::solveCrop($binary, $metadata, $width, $height, $w, $h, $solverConfig, 1);
+			if($solved['rect'] === null) break;
+			$rects[$ratio] = $solved['rect'];
+		}
+		$json = json_encode(['signature' => $signature, 'rects' => $rects]);
+		$tmp = $file . '.tmp.' . getmypid() . '.' . bin2hex(random_bytes(4));
+		if($json === false || @file_put_contents($tmp, $json, LOCK_EX) !== strlen($json) || !@rename($tmp, $file)) {
+			@unlink($tmp);
+		}
 	}
 
 	/**
@@ -1124,6 +1189,7 @@ class SmartCropRunner {
 		$deleted = 0;
 		$patterns = array(
 			$pageDir . DIRECTORY_SEPARATOR . $fileKey . '.*.crop.json',
+			$pageDir . DIRECTORY_SEPARATOR . $fileKey . '.*.crop.json.rects',
 			$pageDir . DIRECTORY_SEPARATOR . $fileKey . '.lock',
 		);
 

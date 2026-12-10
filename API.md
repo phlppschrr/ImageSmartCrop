@@ -85,11 +85,24 @@ $hero = $image->size(1600, 600, [
 
 ## Properties
 
-Module configuration properties (stored via [[ModuleConfig]] / [[ImageSmartCropConfig]] and accessible on the module instance):
+All configuration properties below except `resetDefaults` may be set in `site/config.php` via `$config->imageSmartCrop`. Keys set there override the saved value at runtime without changing the database; unset keys fall back to the module settings. For example:
+
+```php
+$config->imageSmartCrop = [
+    'enabled' => true,
+    'cropMode' => 'maximal',
+    'customBinaryPath' => '/absolute/path/to/smartcrop',
+    'precomputeRatios' => ['16:9', '1:1'],
+    'cropTimeout' => 8,
+];
+```
+
+Per-call crop overrides and the ratio hook continue to work. `resetDefaults` remains an action on the admin settings form, not a runtime option.
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
 | `enabled` | `int\|bool` | `1` | Master toggle for automatic smart cropping. When `0`, only explicit per-call `smartcrop` opt-ins run. |
+| `precomputeRatios` | `string\|array` | `''` | Optional list of up to six crop ratios to precompute. |
 | `cropMode` | `string` | `'minimal'` | Default Zensally crop strategy (`'minimal'` or `'maximal'`). |
 | `customBinaryPath` | `string` | `''` | Optional absolute path to a `smartcrop` executable outside the module's `bin/` directory. |
 | `band` | `int` | `1` | Border strip width (in `64x48` grid cells) evaluated for edge-cut penalties. |
@@ -152,6 +165,31 @@ Return the absolute path to the module's bundled `bin/` directory.
 ```php
 $binDir = $modules->get('ImageSmartCrop')->getModuleBinDir();
 ```
+
+## Precomputing crop ratios
+
+The module setting **Precompute Crop Ratios** accepts up to six positive `width:height` ratios. Equivalent ratios such as `1920:1080` and `16:9` share a cache entry. To version the list with your project, define it in `site/config.php`:
+
+```php
+$config->imageSmartCrop = [
+    'precomputeRatios' => ['16:9', '4:3', '1:1'],
+];
+```
+
+This key overrides the module setting without saving anything to the database. Leave the key out to use the module setting; set it to `[]` to disable the default warm-up list. An image-specific hook can still override either source.
+
+For per-template choices, hook `ImageSmartCrop::getPrecomputeRatios(Pageimage $image)` in `site/ready.php`. The current list is in `$event->return`; replace it or append to it. Return an empty array to opt that image out.
+
+```php
+$wire->addHookAfter('ImageSmartCrop::getPrecomputeRatios', function (HookEvent $event) {
+    $image = $event->arguments(0);
+    if ($image->page->template->name === 'article') {
+        $event->return = ['16:9', '4:3'];
+    }
+});
+```
+
+The cache is populated on an uncached smart-crop request, not at upload time. A hit on an already-generated image variation skips precomputation as well as the solver. Crop coordinates use the module's normal solver settings; calls with different per-call settings still solve on demand. Image files are still created by ProcessWire only when requested. Invalid ratios are ignored. No ProcessWire Core changes are needed.
 
 ## Hooks
 
@@ -269,7 +307,7 @@ $overrideSuffix = SmartCropRunner::computeVariationSuffix(
 );
 ```
 
-### computeCrop($binaryPath, $binaryVersion, $imagePath, $origWidth, $origHeight, $targetWidth, $targetHeight, $cacheBaseDir, $pageId, array $solverConfig, $analyzeTimeoutSec = 30, $cropTimeoutSec = 10)
+### computeCrop($binaryPath, $binaryVersion, $imagePath, $origWidth, $origHeight, $targetWidth, $targetHeight, $cacheBaseDir, $pageId, array $solverConfig, $analyzeTimeoutSec = 30, $cropTimeoutSec = 10, array $precomputeRatios = [])
 
 Compute a validated integer crop rectangle `['x' => int, 'y' => int, 'width' => int, 'height' => int]` relative to the EXIF-orientation-corrected source image, reusing the persistent `CropMetadata` cache and automatically recovering once from corrupted cache files.
 

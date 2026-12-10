@@ -19,6 +19,7 @@ class ImageSmartCropConfig extends ModuleConfig {
 		return array_merge(
 			array(
 				'enabled' => 1,
+				'precomputeRatios' => '',
 				'customBinaryPath' => '',
 				'analyzeTimeout' => 30,
 				'cropTimeout' => 10,
@@ -38,13 +39,7 @@ class ImageSmartCropConfig extends ModuleConfig {
 
 		/** @var ImageSmartCrop $module */
 		$module = $modules->get('ImageSmartCrop');
-		$customPath = (string) ($this->get('customBinaryPath') ?? '');
-		$status = SmartCropRunner::inspectBinary(
-			$module->getModuleBinDir(),
-			$customPath,
-			true,
-			$module->getMetadataCacheDir()
-		);
+		$status = $module->resolveBinary(true);
 
 		// --- Binary Status Panel ---
 		/** @var InputfieldMarkup $fStatus */
@@ -82,6 +77,7 @@ class ImageSmartCropConfig extends ModuleConfig {
 		$fsBasic = $modules->get('InputfieldFieldset');
 		$fsBasic->label = 'Basic Settings';
 		$fsBasic->icon = 'sliders';
+		$fsBasic->description = 'Settings in site/config.php take precedence at runtime over values saved here or under Advanced Zensally Solver Settings.';
 
 		/** @var InputfieldCheckbox $fEnabled */
 		$fEnabled = $modules->get('InputfieldCheckbox');
@@ -100,6 +96,14 @@ class ImageSmartCropConfig extends ModuleConfig {
 		$fMode->addOption('maximal', 'Maximal — Zoom tightly onto the primary subject or face with configurable padding.');
 		$fMode->required = true;
 		$fsBasic->add($fMode);
+
+		/** @var InputfieldText $fRatios */
+		$fRatios = $modules->get('InputfieldText');
+		$fRatios->name = 'precomputeRatios';
+		$fRatios->label = 'Precompute Crop Ratios';
+		$fRatios->description = 'Optional: prepare crop coordinates with the first smart crop of an image. This does not create resized image files.';
+		$fRatios->notes = 'Example: 16:9, 4:3, 1:1. Up to six distinct ratios. Leave empty to compute crops on demand.';
+		$fsBasic->add($fRatios);
 
 		/** @var InputfieldText $fCustomPath */
 		$fCustomPath = $modules->get('InputfieldText');
@@ -240,7 +244,7 @@ class ImageSmartCropConfig extends ModuleConfig {
 		$fReset = $modules->get('InputfieldCheckbox');
 		$fReset->name = 'resetDefaults';
 		$fReset->label = 'Reset crop mode and all solver parameters to native Zensally defaults';
-		$fReset->description = 'Check this box and click Submit to restore Zensally\'s native SatCropConfig::default() values.';
+		$fReset->description = 'Check this box and click Submit to restore Zensally\'s native SatCropConfig::default() values in the database. Settings in site/config.php still take precedence.';
 		$fReset->autocheck = 1;
 		$fsAdv->add($fReset);
 
